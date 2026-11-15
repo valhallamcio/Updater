@@ -10,6 +10,10 @@
  * Approve writes `discord_link_exempt` onto the player's bifrost.players doc. The proxy
  * watches that collection, so the player hears about it in game about a second later.
  *
+ * Deny opens a box for an optional reason. An empty box denies the way it always did. A
+ * reason goes onto the request doc (`denyReason`) and the card, and reaches the player as
+ * Bifrost mail. The proxy sends its own "did not approve" line either way.
+ *
  * The order of the two writes is what keeps a double click honest: the request leaves
  * `open` FIRST, with a filter that only matches while it is still open, and the player doc
  * is written after. A second clicker matches nothing, is told somebody beat them to it,
@@ -25,10 +29,14 @@ const {
     ButtonBuilder,
     ButtonStyle,
     EmbedBuilder,
+    ModalBuilder,
     PermissionFlagsBits,
+    TextInputBuilder,
+    TextInputStyle,
     escapeMarkdown
 } = require('discord.js');
 const mongo = require('../modules/mongo');
+const { buildMailDoc } = require('../discord/commands/util/mailDoc');
 const sessionLogger = require('../modules/sessionLogger');
 
 const LOG = 'LinkRequests';
@@ -36,6 +44,11 @@ const LOG = 'LinkRequests';
 const PREFIX = 'linkreq:';
 const BATCH = 10;
 const COLOUR = { open: 0x5865f2, approved: 0x2ecc71, denied: 0x95a5a6 };
+const NOT_STAFF = '❌ Link requests are for staff to decide.';
+const REASON_FIELD = 'reason';
+// The lead line plus this stays under the mail body cap (500).
+const REASON_MAX = 300;
+const DENY_MAIL_LEAD = 'Staff did not approve your /link request. Reason: ';
 
 // One pass at a time: a slow channel must not have the next interval posting the same
 // requests again behind it.
@@ -64,7 +77,7 @@ module.exports = {
     },
 
     /**
-     * Starts the poster and hooks the two buttons up.
+     * Starts the poster and hooks the two buttons and the reason box up.
      * @param {object} options Scheduler config (`scheduler.linkRequests` in config.json).
      */
     start: async function (options) {
@@ -79,11 +92,12 @@ module.exports = {
         const client = await getClient();
 
         client.on('interactionCreate', async interaction => {
-            if (!interaction.isButton() || !String(interaction.customId).startsWith(PREFIX)) return;
+            const button = interaction.isButton();
+            if (!(button || interaction.isModalSubmit()) || !String(interaction.customId).startsWith(PREFIX)) return;
             try {
-                await this.handleButton(interaction, config);
+                await (button ? this.handleButton(interaction, config) : this.handleModal(interaction, config));
             } catch (error) {
-                sessionLogger.error(LOG, 'A link request button failed:', error.message);
+                sessionLogger.error(LOG, 'A link request button or reason box failed:', error.message);
             }
         });
 
@@ -131,7 +145,8 @@ module.exports = {
     },
 
     /**
-     * Decides one request off a button click. Never throws.
+     * Answers an Approve or Deny click. Approve decides at once. Deny opens the reason box,
+     * and the request is decided when the box comes back. Never throws.
      * @param {object} interaction The button interaction.
      * @param {object} config Scheduler config.
      * @returns {Promise<void>} Resolves once the clicker has an answer.
@@ -141,13 +156,46 @@ module.exports = {
         if (action !== 'approve' && action !== 'deny') return;
 
         if (!this.isStaff(interaction, config.staffRoleIds)) {
-            await interaction.reply({
-                content: '❌ Link requests are for staff to decide.',
-                ephemeral: true
-            });
+            await interaction.reply({ content: NOT_STAFF, ephemeral: true });
             return;
         }
 
+        // A modal must be the first answer to a click, so the deny reads and writes nothing yet.
+        if (action === 'deny') {
+            await interaction.showModal(this.buildDenyModal(id));
+            return;
+        }
+        await this.decide(interaction, id, 'approved', '');
+    },
+
+    /**
+     * Decides a denial off the submitted reason box. An empty box is a plain deny. Never throws.
+     * @param {object} interaction The modal submit interaction.
+     * @param {object} config Scheduler config.
+     * @returns {Promise<void>} Resolves once the clicker has an answer.
+     */
+    handleModal: async function (interaction, config) {
+        const [, action, id] = String(interaction.customId).split(':');
+        if (action !== 'denyreason') return;
+
+        if (!this.isStaff(interaction, config.staffRoleIds)) {
+            await interaction.reply({ content: NOT_STAFF, ephemeral: true });
+            return;
+        }
+
+        const reason = String(interaction.fields.getTextInputValue(REASON_FIELD) || '').trim().slice(0, REASON_MAX);
+        await this.decide(interaction, id, 'denied', reason);
+    },
+
+    /**
+     * Decides one request. Never throws.
+     * @param {object} interaction The button or modal submit interaction.
+     * @param {string} id The request _id, as text.
+     * @param {string} status 'approved' or 'denied'.
+     * @param {string} reason The reason for the player on a denial, or ''.
+     * @returns {Promise<void>} Resolves once the clicker has an answer.
+     */
+    decide: async function (interaction, id, status, reason) {
         await interaction.deferReply({ ephemeral: true });
 
         const request = await mongo.getLinkRequest(id);
@@ -156,14 +204,32 @@ module.exports = {
             return;
         }
 
-        const status = action === 'approve' ? 'approved' : 'denied';
         const at = new Date();
         const name = request.username || 'that player';
+
+        // The mail is built before the claim. A reason the mail cannot carry stops here,
+        // while the request is still open and staff can deny it again.
+        let mail = null;
+        if (reason) {
+            const built = buildMailDoc({
+                toUuid: request.uuid,
+                toName: request.username,
+                fromName: interaction.user.username,
+                discordId: interaction.user.id,
+                text: DENY_MAIL_LEAD + reason,
+                now: at
+            });
+            if (!built.ok) {
+                await interaction.editReply(`❌ ${built.error} Nothing was decided.`);
+                return;
+            }
+            mail = built.doc;
+        }
 
         // The status first, and only while it is still open - the second click of a double
         // click matches nothing and stops here, so the exemption is never written twice.
         const claim = await mongo.claimLinkRequest(
-            request._id, status, interaction.user.id, interaction.user.username);
+            request._id, status, interaction.user.id, interaction.user.username, reason);
         if (!claim || claim.matchedCount === 0) {
             await interaction.editReply(`Somebody already decided the request from **${name}**.`);
             return;
@@ -193,10 +259,21 @@ module.exports = {
             }
         }
 
+        let mailSent = true;
+        if (mail) {
+            try {
+                await mongo.insertMail(mail);
+            } catch (error) {
+                mailSent = false;
+                sessionLogger.error(LOG, `Denied ${name} but could not mail them the reason:`, error.message);
+            }
+        }
+
         await this.closeMessage(interaction, request, {
             status: status,
             byName: interaction.user.username,
-            at: at
+            at: at,
+            reason: reason
         });
 
         sessionLogger.info(LOG, `${interaction.user.username} ${status} the link request from ${name}`);
@@ -204,8 +281,16 @@ module.exports = {
             await interaction.editReply(`⚠️ **${name}** is approved, but the exemption did not save — check the logs.`);
             return;
         }
-        await interaction.editReply(status === 'approved'
-            ? `✅ **${name}** can play without linking Discord.`
+        if (!mailSent) {
+            await interaction.editReply(`⚠️ Denied the request from **${name}**, but the reason did not reach them. Check the logs.`);
+            return;
+        }
+        if (status === 'approved') {
+            await interaction.editReply(`✅ **${name}** can play without linking Discord.`);
+            return;
+        }
+        await interaction.editReply(mail
+            ? `❌ Denied the request from **${name}**. They get your reason in their in-game mail.`
             : `❌ Denied the request from **${name}**.`);
     },
 
@@ -228,9 +313,9 @@ module.exports = {
     /**
      * Rewrites the embed with the decision on it and takes both buttons out of service.
      * Never throws - the decision is already in Mongo.
-     * @param {object} interaction The button interaction.
+     * @param {object} interaction The button or modal submit interaction.
      * @param {object} request The request doc.
-     * @param {object} decision `{status, byName, at}`.
+     * @param {object} decision `{status, byName, at, reason}`.
      * @returns {Promise<void>} Resolves when the edit is done or has failed.
      */
     closeMessage: async function (interaction, request, decision) {
@@ -247,7 +332,7 @@ module.exports = {
     /**
      * Builds the request card.
      * @param {object} request A bifrost.link_requests doc.
-     * @param {object} [decision] `{status, byName, at}` once somebody has decided.
+     * @param {object} [decision] `{status, byName, at, reason}` once somebody has decided.
      * @returns {EmbedBuilder} The embed.
      */
     buildEmbed: function (request, decision) {
@@ -272,6 +357,12 @@ module.exports = {
                 name: decision.status === 'approved' ? 'Approved by' : 'Denied by',
                 value: `${decision.byName} — <t:${Math.floor(decision.at.getTime() / 1000)}:f>`
             });
+            if (decision.reason) {
+                embed.addFields({
+                    name: 'Reason for the player',
+                    value: escapeMarkdown(String(decision.reason), { maskedLink: true }).slice(0, 1024)
+                });
+            }
         }
         return embed;
     },
@@ -295,6 +386,26 @@ module.exports = {
                 .setStyle(ButtonStyle.Secondary)
                 .setDisabled(Boolean(disabled))
         )];
+    },
+
+    /**
+     * Builds the box Deny opens. The reason is optional: an empty box is a plain deny.
+     * @param {string} id The request _id, as text.
+     * @returns {ModalBuilder} The modal.
+     */
+    buildDenyModal: function (id) {
+        return new ModalBuilder()
+            .setCustomId(`${PREFIX}denyreason:${id}`)
+            .setTitle('Deny link request')
+            .addComponents(new ActionRowBuilder().addComponents(
+                new TextInputBuilder()
+                    .setCustomId(REASON_FIELD)
+                    .setLabel('Reason for the player')
+                    .setPlaceholder('Optional. They get it as mail in game. Leave empty to deny without one.')
+                    .setStyle(TextInputStyle.Paragraph)
+                    .setRequired(false)
+                    .setMaxLength(REASON_MAX)
+            ));
     },
 
     /**

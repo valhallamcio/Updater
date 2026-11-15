@@ -1529,7 +1529,7 @@ module.exports = {
     // a country that blocks it, or any other reason - asks in game, staff decide on the
     // embed schedulers/linkRequests.js posts, and an approval writes the exemption onto
     // their bifrost.players doc. The proxy watches that collection, so they hear about it
-    // in about a second.
+    // in about a second. A denial can carry `denyReason`, which also goes to them as mail.
     /**
      * The open requests that have not been posted to Discord yet, oldest first.
      * @param {number} limit Max requests per pass.
@@ -1597,26 +1597,28 @@ module.exports = {
      * @param {string} status 'approved' or 'denied'.
      * @param {string} decidedBy Discord id of whoever clicked.
      * @param {string} decidedName Their username.
+     * @param {string} [denyReason] The reason for the player on a denial. Empty writes no field.
      * @returns {Promise<object>} The updateOne result - `matchedCount` 0 means somebody
      *     else decided it first and the caller must stop there.
      */
-    claimLinkRequest: async function (id, status, decidedBy, decidedName) {
+    claimLinkRequest: async function (id, status, decidedBy, decidedName, denyReason) {
         if (!mainClientConnected) {
             await mongoClient.connect();
             mainClientConnected = true;
         }
 
+        const set = {
+            status: String(status),
+            decidedBy: String(decidedBy),
+            decidedName: String(decidedName),
+            decidedAt: new Date()
+        };
+        if (denyReason) set.denyReason = String(denyReason);
+
         return mongoClient
             .db('bifrost')
             .collection('link_requests')
-            .updateOne({ _id: buttonDocId(id), status: 'open' }, {
-                $set: {
-                    status: String(status),
-                    decidedBy: String(decidedBy),
-                    decidedName: String(decidedName),
-                    decidedAt: new Date()
-                }
-            });
+            .updateOne({ _id: buttonDocId(id), status: 'open' }, { $set: set });
     },
 
     /**

@@ -10,7 +10,9 @@
  *  - the loser of that race is told and writes nothing,
  *  - `discord_link_exempt` carries who approved it, their name, the player's own reason
  *    and when - the proxy reads that doc and stops asking the account to link,
- *  - somebody without the staff role is refused before any of it.
+ *  - somebody without the staff role is refused before any of it,
+ *  - Deny opens a reason box. An empty box denies as before. A reason lands on the doc
+ *    (`denyReason`) in the same claim, on the card, and in the player's Bifrost mail.
  *
  * Mongo is faked at the module surface, the way test/link.test.js does it: the claim is
  * ONE filtered update, so the fake must not await before it mutates.
@@ -29,6 +31,7 @@ let exempts;    // setBifrostLinkExempt calls
 let writes;     // every write, in the order it was issued
 let posted;     // markLinkRequestPosted calls
 let sent;       // channel.send payloads
+let mails;      // insertMail docs
 
 beforeEach(() => {
     requests = {
@@ -49,6 +52,7 @@ beforeEach(() => {
     writes = [];
     posted = [];
     sent = [];
+    mails = [];
 
     mongo.findOpenLinkRequests = async () =>
         Object.values(requests).filter(r => r.status === 'open' && r.postedAt === null);
@@ -61,13 +65,14 @@ beforeEach(() => {
     mongo.getLinkRequest = async (id) => (requests[id] ? { ...requests[id] } : null);
     // the real one is a single updateOne filtered on status:'open' - the read and the flip
     // cannot interleave, so this must not await before it mutates
-    mongo.claimLinkRequest = async (id, status, decidedBy, decidedName) => {
+    mongo.claimLinkRequest = async (id, status, decidedBy, decidedName, denyReason) => {
         const doc = requests[id];
         if (!doc || doc.status !== 'open') return { matchedCount: 0, modifiedCount: 0 };
         doc.status = status;
         doc.decidedBy = String(decidedBy);
         doc.decidedName = String(decidedName);
         doc.decidedAt = new Date();
+        if (denyReason) doc.denyReason = String(denyReason);
         writes.push('claim');
         return { matchedCount: 1, modifiedCount: 1 };
     };
@@ -76,15 +81,22 @@ beforeEach(() => {
         writes.push('exempt');
         return { matchedCount: 1, modifiedCount: 1 };
     };
+    mongo.insertMail = async (doc) => {
+        mails.push(doc);
+        writes.push('mail');
+        return { insertedId: 'mail-1' };
+    };
 });
 
 /** A button interaction with just the surface the scheduler touches. */
 function click(action, id, opts = {}) {
     const replies = [];
     const edits = [];
+    const modals = [];
     return {
         replies,
         edits,
+        modals,
         customId: `linkreq:${action}:${id}`,
         user: { id: opts.userId || 'd-mod', username: opts.username || 'mod' },
         member: { roles: { cache: new Map((opts.roles || ['role-staff']).map(r => [r, { id: r }])) } },
@@ -94,9 +106,17 @@ function click(action, id, opts = {}) {
             edit: async (payload) => { edits.push(payload); return payload; }
         },
         reply: async (payload) => { replies.push(payload); return payload; },
+        showModal: async (modal) => { modals.push(modal); },
         deferReply: async () => {},
         editReply: async (payload) => { replies.push(payload); return payload; }
     };
+}
+
+/** The reason box coming back off the card's message. */
+function submit(id, reason, opts = {}) {
+    const it = click('denyreason', id, opts);
+    it.fields = { getTextInputValue: (field) => (field === 'reason' ? reason : '') };
+    return it;
 }
 
 /** A channel that hands back a message id, the way discord.js does. */
@@ -204,14 +224,110 @@ test('a uuid with no player doc is an approval that wrote nothing, and the click
     assert.ok(it.edits.length > 0, 'the card is still closed - the request IS decided');
 });
 
-test('deny moves the request and never touches the player doc', async () => {
+test('deny opens the reason box and decides nothing yet', async () => {
     const it = click('deny', 'req-1');
     await linkRequests.handleButton(it, CONFIG);
 
+    assert.deepStrictEqual(writes, [], 'the box is the first answer to the click, so nothing is read or written');
+    assert.strictEqual(requests['req-1'].status, 'open');
+    assert.strictEqual(it.edits.length, 0);
+    assert.strictEqual(it.modals.length, 1);
+
+    const modal = it.modals[0].toJSON();
+    assert.strictEqual(modal.custom_id, 'linkreq:denyreason:req-1');
+    const input = modal.components[0].components[0];
+    assert.strictEqual(input.custom_id, 'reason');
+    assert.strictEqual(input.label, 'Reason for the player');
+    assert.strictEqual(input.required, false, 'an empty box must still deny');
+    assert.strictEqual(input.max_length, 300);
+});
+
+test('a deny with an empty box works as before: no reason stored, no mail', async () => {
+    const it = submit('req-1', '   ');
+    await linkRequests.handleModal(it, CONFIG);
+
     assert.strictEqual(requests['req-1'].status, 'denied');
+    assert.ok(!('denyReason' in requests['req-1']), 'no reason, no field');
     assert.deepStrictEqual(exempts, [], 'a denial is not an exemption');
+    assert.deepStrictEqual(mails, []);
     assert.deepStrictEqual(writes, ['claim']);
-    assert.ok(it.edits[0].embeds[0].toJSON().fields.some(f => f.name === 'Denied by'));
+
+    const fields = it.edits[0].embeds[0].toJSON().fields.map(f => f.name);
+    assert.ok(fields.includes('Denied by'));
+    assert.ok(!fields.includes('Reason for the player'));
+    assert.deepStrictEqual(it.edits[0].components[0].toJSON().components.map(b => b.disabled), [true, true]);
+    assert.strictEqual(it.replies[0], '❌ Denied the request from **Alp**.');
+});
+
+test('a deny with a reason stores it, mails it to the player, and shows it on the card', async () => {
+    const it = submit('req-1', '  Your reason makes no sense  ');
+    await linkRequests.handleModal(it, CONFIG);
+
+    assert.strictEqual(requests['req-1'].status, 'denied');
+    assert.strictEqual(requests['req-1'].denyReason, 'Your reason makes no sense');
+    assert.deepStrictEqual(writes, ['claim', 'mail'], 'the mail goes out only after the claim is won');
+    assert.deepStrictEqual(exempts, []);
+
+    assert.strictEqual(mails.length, 1);
+    assert.strictEqual(mails[0].to, 'uuid-alp');
+    assert.strictEqual(mails[0].toName, 'Alp');
+    assert.strictEqual(mails[0].from.name, 'mod');
+    assert.strictEqual(mails[0].meta.discordId, 'd-mod');
+    assert.strictEqual(mails[0].body, 'Staff did not approve your /link request. Reason: Your reason makes no sense');
+
+    const fields = new Map(it.edits[0].embeds[0].toJSON().fields.map(f => [f.name, f.value]));
+    assert.match(fields.get('Denied by'), /^mod /);
+    assert.strictEqual(fields.get('Reason for the player'), 'Your reason makes no sense');
+    assert.match(it.replies[0], /in-game mail/);
+});
+
+test('a reason the mail cannot carry is refused before anything is decided', async () => {
+    const it = submit('req-1', '<click:run_command:/op me>here</click>');
+    await linkRequests.handleModal(it, CONFIG);
+
+    assert.deepStrictEqual(writes, []);
+    assert.strictEqual(requests['req-1'].status, 'open', 'still open, so staff can deny it again');
+    assert.match(it.replies[0], /Nothing was decided/);
+    assert.strictEqual(it.edits.length, 0);
+});
+
+test('a mail that does not save leaves the denial and tells the clicker', async () => {
+    mongo.insertMail = async () => { throw new Error('mongo down'); };
+    const it = submit('req-1', 'Not a real reason');
+    await linkRequests.handleModal(it, CONFIG);
+
+    assert.strictEqual(requests['req-1'].status, 'denied');
+    assert.strictEqual(requests['req-1'].denyReason, 'Not a real reason');
+    assert.match(it.replies[0], /did not reach them/);
+    assert.ok(it.edits[0].embeds[0].toJSON().fields.some(f => f.name === 'Reason for the player'));
+});
+
+test('two reason boxes on the same request: one decision, one mail', async () => {
+    const first = submit('req-1', 'reason a', { userId: 'd-a', username: 'moda' });
+    const second = submit('req-1', 'reason b', { userId: 'd-b', username: 'modb' });
+
+    await Promise.all([
+        linkRequests.handleModal(first, CONFIG),
+        linkRequests.handleModal(second, CONFIG)
+    ]);
+
+    assert.strictEqual(mails.length, 1);
+    assert.strictEqual(writes.filter(w => w === 'claim').length, 1);
+    const winner = requests['req-1'].decidedBy === 'd-a' ? 'reason a' : 'reason b';
+    assert.strictEqual(requests['req-1'].denyReason, winner);
+    assert.strictEqual(mails[0].body.endsWith(winner), true);
+    const loser = requests['req-1'].decidedBy === 'd-a' ? second : first;
+    assert.match(loser.replies[0], /already decided/);
+});
+
+test('somebody without the staff role cannot submit the reason box', async () => {
+    const it = submit('req-1', 'no', { roles: ['role-member'] });
+    await linkRequests.handleModal(it, CONFIG);
+
+    assert.deepStrictEqual(writes, []);
+    assert.strictEqual(requests['req-1'].status, 'open');
+    assert.strictEqual(it.replies[0].ephemeral, true);
+    assert.match(it.replies[0].content, /staff/);
 });
 
 test('somebody without the staff role is refused, and nothing is written', async () => {
