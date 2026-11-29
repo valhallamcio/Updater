@@ -272,7 +272,7 @@ test('/link: a code nobody minted is "no code exists"', async () => {
 
     assert.strictEqual(sets.length, 0);
     assert.strictEqual(claims.length, 0);
-    assert.match(text(it.replies[0]), /No code `ZZZ999` exists/);
+    assert.match(text(it.replies[0]), /Code `ZZZ999` was not found/);
     assert.match(text(it.replies[0]), /`\/link` in game/);
     assert.deepStrictEqual(failures.map(f => f.reason), ['unknown']);
 });
@@ -360,7 +360,7 @@ test('/link: a failure row that cannot be written still gets the player their re
     mongo.insertLinkFailure = async () => { throw new Error('no primary'); };
     const it = interaction({ code: 'ZZZ999' });
     await link.execute(it);
-    assert.match(text(it.replies[0]), /No code `ZZZ999` exists/);
+    assert.match(text(it.replies[0]), /Code `ZZZ999` was not found/);
 });
 
 test('/link: success says no relog, carries no button, and logs no failure', async () => {

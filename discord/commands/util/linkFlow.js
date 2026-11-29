@@ -321,8 +321,9 @@ function replyFor(outcome) {
             break;
         }
         case 'unknown':
-            content = `❌ No code \`${outcome.code}\` exists. Check the code in game and try again. ` +
-                `Codes work for ${CODE_TTL_MINUTES} minutes. For an older code, type \`/link\` in game for a new one.`;
+            content = `❌ Code \`${outcome.code}\` was not found. Check each character: codes use only ` +
+                '0 1 2 4 7 9 E J K T V W X Y Z. On Minecraft 1.15 or newer, click the code in game chat to copy it. ' +
+                'If it still fails, type `/link` in game for a new code.';
             break;
         case 'expired':
             content = `❌ That code expired. Codes work for ${CODE_TTL_MINUTES} minutes. ${newCode}`;
