@@ -14,6 +14,9 @@
  *
  * A tag job (no instanceServerId) whose instances share a synced player sync group reboots
  * them one at a time, like the daily batch (rebootScheduler.planSyncGroupStagger).
+ *
+ * noStart: true makes a stop-only job (node maintenance): the same countdown, save and stop, then
+ * the server stays offline. The job doc gets result 'stopped, not started' or 'not all stopped'.
  */
 
 const mongo = require('../modules/mongo');
@@ -23,6 +26,12 @@ const rebootScheduler = require('./rebootScheduler');
 const sessionLogger = require('../modules/sessionLogger');
 
 const STAFF_CHANNEL_ID = '1358558826118381678';
+
+/** Outcome of one server in a stop-only job, for the job doc and reboot_history. */
+const stopOutcome = (r) => {
+    if (r && r.success) return 'stopped, not started';
+    return r && r.reason === 'cancelled' ? 'cancelled, not stopped' : 'stop failed';
+};
 
 module.exports = {
     name: 'scheduledRebootScheduler',
@@ -92,10 +101,12 @@ module.exports = {
         const label = instances.length > 1
             ? `${job.serverTag} (${instances.length} instances)`
             : (instances[0].name || job.serverTag);
+        const noStart = job.noStart === true;
 
         // A tag whose instances share a synced group reboots them one at a time, with the same
         // gate and gap as the daily batch. Every other tag reboots its instances together.
-        const { queue, followers } = instances.length > 1
+        // A stop-only job stops them together: no instance comes back up for the next to wait on.
+        const { queue, followers } = instances.length > 1 && !noStart
             ? await rs.planSyncGroupStagger(instances, `Scheduled reboot ${job.serverTag}`)
             : { queue: instances, followers: new Map() };
         const staggerText = [...followers].map(([firstId, rest]) => {
@@ -104,9 +115,11 @@ module.exports = {
         }).join('');
 
         sessionLogger.info('ScheduledRebootScheduler',
-            `Firing scheduled reboot: ${label} (warn ${job.warnWindow}min, by ${job.requestedBy || 'unknown'})`);
-        await this.notifyStaff(0xffa500, 'Scheduled Reboot Started',
-            `**${label}** rebooting now (warning window: ${job.warnWindow} min)` +
+            `Firing scheduled ${noStart ? 'stop (noStart)' : 'reboot'}: ${label} (warn ${job.warnWindow}min, by ${job.requestedBy || 'unknown'})`);
+        await this.notifyStaff(0xffa500, noStart ? 'Scheduled Stop Started' : 'Scheduled Reboot Started',
+            (noStart
+                ? `**${label}** stopping now and staying stopped (warning window: ${job.warnWindow} min)`
+                : `**${label}** rebooting now (warning window: ${job.warnWindow} min)`) +
             `${job.reason ? `\nReason: ${job.reason}` : ''}${staggerText}`);
 
         // scheduled:true => don't treat a server the daily batch already rebooted today as a
@@ -119,6 +132,7 @@ module.exports = {
             requestedBy: job.requestedBy,
             reason: job.reason,
         };
+        if (noStart) rebootOpts.noStart = true;
         const nodeOf = new Map(instances.map(s => [s.serverId, s.node || 'scheduled']));
 
         // Each instance runs its own warning countdown + stop/start. The queue reboots together;
@@ -151,7 +165,7 @@ module.exports = {
             const hist = (await db.getRebootHistory(today)) || { date: today };
             hist.scheduledReboots = hist.scheduledReboots || [];
             for (const { s, r } of results) {
-                hist.scheduledReboots.push({
+                const entry = {
                     tag: s.tag,
                     instance: s.name || null,
                     requestedBy: job.requestedBy || null,
@@ -159,21 +173,44 @@ module.exports = {
                     success: !!(r && r.success),
                     reason_detail: r && r.reason ? r.reason : null,
                     firedAt: new Date().toISOString(),
-                });
+                };
+                // planned: the stop was on purpose, so nothing may treat the offline server as a crash.
+                if (noStart) Object.assign(entry, { noStart: true, planned: true, outcome: stopOutcome(r) });
+                hist.scheduledReboots.push(entry);
             }
             await db.updateRebootHistory(today, hist);
         } catch (err) {
             sessionLogger.warn('ScheduledRebootScheduler', `Failed to record history: ${err.message}`);
         }
 
+        if (noStart) {
+            try {
+                await db.updateScheduleJob(job._id, {
+                    result: results.every(x => x.r && x.r.success) ? 'stopped, not started' : 'not all stopped',
+                    planned: true,
+                    results: results.map(({ s, r }) => ({
+                        serverId: s.serverId,
+                        name: s.name || null,
+                        outcome: stopOutcome(r),
+                        detail: r && r.reason ? r.reason : null,
+                    })),
+                    finishedAt: new Date(),
+                });
+            } catch (err) {
+                sessionLogger.warn('ScheduledRebootScheduler', `Failed to record the stop result on the job: ${err.message}`);
+            }
+        }
+
         const ok = results.filter(x => x.r && x.r.success).length;
         const failed = results.filter(x => !(x.r && x.r.success));
         if (failed.length === 0) {
-            await this.notifyStaff(0x00ff00, 'Scheduled Reboot Complete',
-                `**${label}** rebooted successfully (${ok}/${results.length}).`);
+            await this.notifyStaff(0x00ff00, noStart ? 'Scheduled Stop Complete' : 'Scheduled Reboot Complete',
+                noStart
+                    ? `**${label}** stopped, not started (${ok}/${results.length}). It stays offline until someone starts it.`
+                    : `**${label}** rebooted successfully (${ok}/${results.length}).`);
         } else {
             const detail = failed.map(x => `${x.s.name || x.s.tag}: ${x.r ? x.r.reason : 'unknown'}`).join('\n');
-            await this.notifyStaff(ok > 0 ? 0xffa500 : 0xff0000, 'Scheduled Reboot Issues',
+            await this.notifyStaff(ok > 0 ? 0xffa500 : 0xff0000, noStart ? 'Scheduled Stop Issues' : 'Scheduled Reboot Issues',
                 `**${label}**: ${ok}/${results.length} ok.\nProblems:\n${detail}`);
         }
     },

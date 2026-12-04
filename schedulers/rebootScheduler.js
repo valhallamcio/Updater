@@ -78,6 +78,10 @@ module.exports = {
     // serverId -> the warm reboot plan of the running attempt (warmRebootPlan).
     warmPlans: new Map(),
 
+    // serverId -> when a stop-only job (opts.noStart) stopped it, in this process. heldByStopOnly reads it.
+    stopOnlyHolds: new Map(),
+    stopOnlyHoldMs: 12 * 3600 * 1000,
+
     // Quietest-moment daily reboots (modules/quietSlots), config.json
     // scheduler.rebootScheduler.quietSlots.enabled. Today's plan: { date, entries, started }.
     quietPlan: null,
@@ -1186,6 +1190,15 @@ module.exports = {
      * Execute complete reboot for a single server with enhanced error handling
      */
     executeFullServerReboot: async function (server, nodeId, opts = {}) {
+        // opts.noStart => a stop-only job (node maintenance). It runs the same lock, countdown, save
+        // and stop, then ends with the server offline: no warm reboot, no start, no boot watch.
+        // A player vote that passed in the last seconds of a stop-only countdown fires after that job
+        // let go of its lock. It must not start the server the stop-only job stopped.
+        if (!opts.noStart && this.rebootEventSource(opts) === 'vote' && await this.heldByStopOnly(server)) {
+            sessionLogger.warn('RebootScheduler', `[${server.name}] Vote restart skipped: a stop-only job stopped this server`);
+            return { success: false, reason: 'held: stopped by a stop-only job' };
+        }
+
         // opts.scheduled => a vote/staff scheduled reboot: ignore completedServers (stale from the
         // daily batch) so it isn't wrongly skipped as a "duplicate"; still skip a genuinely in-flight one.
         if (this.stateOperations.isServerActive(server.serverId, opts.scheduled)) {
@@ -1228,12 +1241,14 @@ module.exports = {
                 // to stop, so it goes straight to the start. Before this, a start that did not take
                 // ran the full 15 min warning window again (2026-09-30 Storage Box stall).
                 if (attempt > 1 && await this.readServerState(server) === 'offline') {
-                    sessionLogger.info('RebootScheduler',
-                        `[${server.name}] Server is offline on retry: skipping warnings and stop, starting now`);
+                    sessionLogger.info('RebootScheduler', opts.noStart
+                        ? `[${server.name}] Server is offline on retry: stop-only job, nothing more to do`
+                        : `[${server.name}] Server is offline on retry: skipping warnings and stop, starting now`);
                 } else {
                     // A supervisor server reboots inside its container at the end of the countdown.
                     // The countdown sends `supervisor warm-reboot` prepareSeconds before its end.
-                    const warm = await this.warmRebootPlan(server);
+                    // A stop-only job must stop the container, so it never takes the warm path.
+                    const warm = opts.noStart ? null : await this.warmRebootPlan(server);
                     if (warm) this.warmPlans.set(server.serverId, warm);
 
                     // Warning window also honors a cancel request: returning false means a
@@ -1258,7 +1273,8 @@ module.exports = {
                         return { success: true, reason: 'recently_restarted', skipped: true };
                     }
                     this.finishRebootEvent(server.serverId);
-                    const stopOpts = { checkFreshUptime: !opts.scheduled, since: attemptStartedAt };
+                    // A stop-only job stops the server even when someone restarted it in the countdown.
+                    const stopOpts = { checkFreshUptime: !opts.scheduled, since: opts.noStart ? null : attemptStartedAt };
                     const stoppedResult = warm
                         ? await this.warmRebootServer(server, warm, stopOpts)
                         : await this.ensureServerStopped(server, stopOpts);
@@ -1282,6 +1298,13 @@ module.exports = {
                         return { success: true, reason: 'restarted_during_reboot', skipped: true };
                     }
                     warmDone = stoppedResult === 'warm';
+                }
+                if (opts.noStart) {
+                    // stopViaPanel returns only after it read the offline state.
+                    sessionLogger.info('RebootScheduler', `[${server.name}] Stopped, not started (stop-only job)`);
+                    this.stopOnlyHolds.set(server.serverId, Date.now());
+                    this.stateOperations.markServerCompleted(server.serverId);
+                    return { success: true, stopped: true, started: false, reason: 'stopped, not started' };
                 }
                 if (!warmDone) await this.startServerWithMonitoring(server);
 
@@ -1321,6 +1344,21 @@ module.exports = {
         this.state.todayStats.failedReboots++;
         await this.alertStaffServerFailure(server, `Failed after ${maxRetries} attempts`);
         return { success: false, reason: `Failed after ${maxRetries} attempts` };
+    },
+
+    /**
+     * True while a stop-only job's stop holds this server: stopped by one in this process less than
+     * stopOnlyHoldMs ago, and offline now (or unread). A server seen up again drops the hold.
+     */
+    heldByStopOnly: async function (server) {
+        const at = this.stopOnlyHolds.get(server.serverId);
+        if (at === undefined) return false;
+        if (Date.now() - at <= this.stopOnlyHoldMs) {
+            const state = await this.readServerState(server);
+            if (state === 'offline' || state === 'unknown') return true;
+        }
+        this.stopOnlyHolds.delete(server.serverId);
+        return false;
     },
 
     /** Countdown relay to the proxy: on unless config.json turns it off. */
@@ -1374,6 +1412,7 @@ module.exports = {
         };
         if (opts.requestedBy) doc.requestedBy = opts.requestedBy;
         if (opts.reason) doc.reason = opts.reason;
+        if (opts.noStart) doc.noStart = true;
 
         let id = Promise.resolve(null);
         try {
