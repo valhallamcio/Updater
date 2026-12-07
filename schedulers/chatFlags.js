@@ -20,7 +20,9 @@
  *
  * A click works like a link request. The flag leaves `open` first, on a filter that only
  * matches while it is still open. The console command goes to Bifrost after that. A second
- * clicker matches nothing, is told who got there first, and sends nothing. Bifrost's
+ * clicker matches nothing, is told who got there first, and sends nothing. The Mute 1 h and
+ * Mute 24 h buttons send the same mute with a duration word, and the card keeps the length
+ * (`decidedMinutes`). Bifrost's
  * console does not strip a leading slash, so the commands go without one. Every command
  * ends with `--by <clicker>`, and Bifrost takes that as the staff name.
  *
@@ -51,22 +53,24 @@ const SYNC_BATCH = 50;
 const COLOUR = { muted: 0xe74c3c, warned: 0xf1c40f, review: 0xe67e22, decided: 0x95a5a6 };
 const NO_MENTIONS = { parse: [] };
 
-// The buttons on each kind of card (see `cardKind`), in the order staff see them.
-// Bifrost replaces an active mute with the new one, so a mute with no duration on a
-// timed mute makes it permanent.
+// The buttons on each kind of card (see `cardKind`), one array per row, in the order staff
+// see them. Discord takes five buttons on a row. Bifrost replaces an active mute with the
+// new one, so a mute with no duration on a timed mute makes it permanent, and a timed one
+// sets a new end.
 const BUTTONS = {
-    muted: ['ban', 'unmute', 'keep'],
-    timed: ['mute', 'ban', 'unmute', 'keep'],
-    warned: ['mute', 'ban', 'dismiss'],
-    review: ['mute', 'ban', 'dismiss']
+    muted: [['ban', 'unmute', 'keep']],
+    timed: [['mute1h', 'mute24h', 'mute'], ['ban', 'unmute', 'keep']],
+    warned: [['mute1h', 'mute24h', 'mute', 'ban', 'dismiss']],
+    review: [['mute1h', 'mute24h', 'mute', 'ban', 'dismiss']]
 };
-// Labels that differ from the CHOICES label on one kind of card.
-const LABELS = { timed: { mute: 'Mute for good' } };
+// `minutes` makes a mute timed.
 const CHOICES = {
     ban: { status: 'banned', label: 'Ban', style: ButtonStyle.Danger, command: 'ban' },
     unmute: { status: 'unmuted', label: 'Unmute', style: ButtonStyle.Secondary, command: 'unmute' },
     keep: { status: 'kept', label: 'Keep muted', style: ButtonStyle.Primary, command: null },
-    mute: { status: 'muted', label: 'Mute', style: ButtonStyle.Primary, command: 'mute' },
+    mute1h: { status: 'muted', label: 'Mute 1 h', style: ButtonStyle.Primary, command: 'mute', minutes: 60 },
+    mute24h: { status: 'muted', label: 'Mute 24 h', style: ButtonStyle.Primary, command: 'mute', minutes: 24 * 60 },
+    mute: { status: 'muted', label: 'Mute for good', style: ButtonStyle.Primary, command: 'mute' },
     dismiss: { status: 'dismissed', label: 'Dismiss', style: ButtonStyle.Secondary, command: null }
 };
 const DECIDED = {
@@ -218,6 +222,26 @@ function formatMinutes(minutes) {
 }
 
 /**
+ * A mute length as Bifrost's duration word, which takes one unit only.
+ * @param {number} minutes A positive whole number.
+ * @returns {string} For example `1h`, `24h` or `90m`.
+ */
+function durationWord(minutes) {
+    return minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`;
+}
+
+/**
+ * A decision as staff read it.
+ * @param {string} status The flag status.
+ * @param {number} [minutes] The length a timed mute button set.
+ * @returns {string|undefined} For example `Banned`, `Muted for 1 h` or `Muted for good`.
+ */
+function decidedText(status, minutes) {
+    if (status !== 'muted') return DECIDED[status];
+    return muteMinutes({ muteMinutes: minutes }) === null ? 'Muted for good' : `Muted for ${formatMinutes(minutes)}`;
+}
+
+/**
  * The kind of card a flag gets.
  * @param {object} flag The flag doc.
  * @returns {string} 'muted' (for good), 'timed', 'warned' or 'review'.
@@ -234,7 +258,7 @@ function cardKind(flag) {
  * @returns {string[]} Choice keys.
  */
 function buttonsFor(flag) {
-    return BUTTONS[cardKind(flag)];
+    return BUTTONS[cardKind(flag)].flat();
 }
 
 /**
@@ -364,7 +388,8 @@ module.exports = {
                         embeds: [this.buildEmbed(after, {
                             status: after.status,
                             byName: after.decidedName,
-                            at: after.decidedAt
+                            at: after.decidedAt,
+                            minutes: after.decidedMinutes
                         })],
                         components: [],
                         allowedMentions: NO_MENTIONS
@@ -464,7 +489,8 @@ module.exports = {
         const byName = interaction.user.username;
         // The status first, and only while the flag is still open with the action this
         // clicker saw. The second click of a double click stops here and sends nothing.
-        const claim = await mongo.claimChatFlag(flag._id, flag.action, choice.status, interaction.user.id, byName);
+        const claim = await mongo.claimChatFlag(flag._id, flag.action, choice.status, interaction.user.id, byName,
+            choice.minutes);
         if (!claim || claim.matchedCount === 0) {
             const now = await mongo.getChatFlag(id);
             if (now && now.status === 'open') {
@@ -490,18 +516,20 @@ module.exports = {
             status: choice.status,
             byName: byName,
             at: new Date(),
+            minutes: choice.minutes,
             command: command,
             commandError: commandError
         });
 
-        sessionLogger.info(LOG, `${byName} set the chat flag on ${flag.username} to ${choice.status}`);
+        const length = choice.minutes ? ` for ${formatMinutes(choice.minutes)}` : '';
+        sessionLogger.info(LOG, `${byName} set the chat flag on ${flag.username} to ${choice.status}${length}`);
         if (commandError) {
             await interaction.editReply(`⚠️ The flag stays marked **${choice.status}**, but \`${oneLine(command)}\` `
                 + `did not reach Bifrost: ${cleanText(commandError)}. Run it on the Bifrost console by hand.`);
             return;
         }
         if (command) {
-            await interaction.editReply(`✅ ${DECIDED[choice.status]} **${name}**. Sent \`${oneLine(command)}\` to Bifrost.`);
+            await interaction.editReply(`✅ ${DECIDED[choice.status]} **${name}**${length}. Sent \`${oneLine(command)}\` to Bifrost.`);
             return;
         }
         await interaction.editReply(choice.status === 'kept'
@@ -514,7 +542,8 @@ module.exports = {
      * the first word against command names as it is. The line ends with `--by <name>`
      * when the clicker's name has characters Bifrost takes. Bifrost strips it and shows
      * that name as the staff member.
-     * @param {string} key The choice ('ban', 'unmute', 'keep', 'mute' or 'dismiss').
+     * @param {string} key The choice ('ban', 'unmute', 'keep', 'mute1h', 'mute24h', 'mute' or
+     *     'dismiss').
      * @param {object} flag The flag doc.
      * @param {string} byName Discord username of whoever clicked.
      * @returns {string|null} The command, or null when the choice sends none.
@@ -526,9 +555,10 @@ module.exports = {
         const staff = String(byName == null ? '' : byName).replace(BY_NAME, '').slice(0, 32);
         const by = staff ? ` --by ${staff}` : '';
         if (choice.command === 'unmute') return `unmute ${target}${by}`;
-        // No duration word, so the punishment is permanent. The reason starts with
+        // With no duration word the punishment is permanent. The reason starts with
         // "chatguard", which Bifrost can never read as a duration.
-        return `${choice.command} ${target} chatguard flag ${flag._id} (${oneLine(flag.source)}) by ${oneLine(byName)}${by}`;
+        const length = choice.minutes ? ` ${durationWord(choice.minutes)}` : '';
+        return `${choice.command} ${target}${length} chatguard flag ${flag._id} (${oneLine(flag.source)}) by ${oneLine(byName)}${by}`;
     },
 
     /**
@@ -555,7 +585,8 @@ module.exports = {
      */
     alreadyHandled: function (flag) {
         const who = flag.decidedName ? cleanText(flag.decidedName) : 'another staff member';
-        const what = DECIDED[flag.status] ? ` (${DECIDED[flag.status].toLowerCase()})` : '';
+        const decided = decidedText(flag.status, flag.decidedMinutes);
+        const what = decided ? ` (${decided.toLowerCase()})` : '';
         return `Already handled by **${who}**${what}.`;
     },
 
@@ -580,7 +611,7 @@ module.exports = {
      * The decision is already in Mongo.
      * @param {object} interaction The button interaction.
      * @param {object} flag The flag doc.
-     * @param {object} decision `{status, byName, at, command, commandError}`.
+     * @param {object} decision `{status, byName, at, minutes, command, commandError}`.
      * @returns {Promise<void>} Resolves when the edit is done or has failed.
      */
     closeMessage: async function (interaction, flag, decision) {
@@ -617,8 +648,9 @@ module.exports = {
     /**
      * Builds the flag card.
      * @param {object} flag A bifrost.chat_flags doc.
-     * @param {object} [decision] `{status, byName, at, where, command, commandError}` once
-     *     decided. `where` is 'game' when the proxy closed the flag.
+     * @param {object} [decision] `{status, byName, at, where, minutes, command, commandError}`
+     *     once decided. `where` is 'game' when the proxy closed the flag. `minutes` is the
+     *     length a timed mute button set.
      * @returns {EmbedBuilder} The embed.
      */
     buildEmbed: function (flag, decision) {
@@ -652,7 +684,7 @@ module.exports = {
             const when = stamp(decision.at, 'f');
             embed.addFields({
                 name: 'Decision',
-                value: `${DECIDED[decision.status] || cleanText(decision.status)} by `
+                value: `${decidedText(decision.status, decision.minutes) || cleanText(decision.status)} by `
                     + `${cleanText(decision.byName || 'unknown')}${decision.where === 'game' ? ' in game' : ''}`
                     + `${when ? `, ${when}` : ''}`
             });
@@ -697,16 +729,15 @@ module.exports = {
     /**
      * Builds the button row for an open flag.
      * @param {object} flag The flag doc.
-     * @returns {ActionRowBuilder[]} One row.
+     * @returns {ActionRowBuilder[]} One per BUTTONS row.
      */
     buildComponents: function (flag) {
         const id = String(flag._id);
-        const labels = LABELS[cardKind(flag)] || {};
-        return [new ActionRowBuilder().addComponents(buttonsFor(flag).map(key =>
+        return BUTTONS[cardKind(flag)].map(row => new ActionRowBuilder().addComponents(row.map(key =>
             new ButtonBuilder()
                 .setCustomId(`${PREFIX}${key}:${id}`)
-                .setLabel(labels[key] || CHOICES[key].label)
-                .setStyle(CHOICES[key].style)))];
+                .setLabel(CHOICES[key].label)
+                .setStyle(CHOICES[key].style))));
     },
 
     /**

@@ -11,8 +11,11 @@
  *  - each button sends the exact console line Bifrost's punishments plugin reads, with no
  *    leading slash, because Bifrost's console does not strip one, and with `--by <clicker>`
  *    at the end, cut to the characters Bifrost takes,
- *  - a warned card offers the review buttons, a timed mute adds Mute for good, and a mute
- *    for good keeps Ban, Unmute and Keep muted,
+ *  - a review or warned card offers Mute 1 h, Mute 24 h and Mute for good, a timed mute
+ *    puts those three on a row above its muted buttons, a mute for good keeps Ban, Unmute
+ *    and Keep muted, and no row holds more than five buttons,
+ *  - Mute 1 h and Mute 24 h send the mute with a duration word, and the claim, the reply
+ *    and the Decision keep the length,
  *  - a command that does not reach Bifrost is shown to the clicker and on the card, and
  *    the flag stays decided,
  *  - player text cannot format the card or mention anybody,
@@ -117,10 +120,11 @@ beforeEach(() => {
     };
     // the real one is a single updateOne filtered on status:'open' and the action - the read
     // and the flip cannot interleave, so this must not await before it mutates
-    mongo.claimChatFlag = async (id, action, status, decidedBy, decidedName) => {
+    mongo.claimChatFlag = async (id, action, status, decidedBy, decidedName, decidedMinutes) => {
         const doc = flags[id];
         if (!doc || doc.status !== 'open' || doc.action !== action) return { matchedCount: 0, modifiedCount: 0 };
-        Object.assign(doc, { status, decidedBy: String(decidedBy), decidedName: String(decidedName), decidedAt: new Date() });
+        Object.assign(doc, { status, decidedBy: String(decidedBy), decidedName: String(decidedName), decidedAt: new Date() },
+            typeof decidedMinutes === 'number' ? { decidedMinutes } : {});
         writes.push('claim');
         return { matchedCount: 1, modifiedCount: 1 };
     };
@@ -197,9 +201,9 @@ function fields(embed) {
     return new Map(embed.fields.map(f => [f.name, f.value]));
 }
 
-/** The custom ids on a payload's button row. */
+/** The custom ids on a payload's button rows, row after row. */
 function buttonIds(payload) {
-    return payload.components[0].toJSON().components.map(b => b.custom_id);
+    return payload.components.flatMap(row => row.toJSON().components.map(b => b.custom_id));
 }
 
 test('an open flag is posted once, with the player, the scores and the context on the card', async () => {
@@ -230,7 +234,7 @@ test('an open flag is posted once, with the player, the scores and the context o
     assert.strictEqual(review.title, 'Chat flag: needs review');
     assert.strictEqual(fields(review).get('Scores'), 'hate 61%, harass 20%, threat 3%, selfharm 0%, sexual n/a, doxx n/a');
     assert.strictEqual(fields(review).get('Source'), 'AI filter');
-    assert.deepStrictEqual(buttonIds(sent[1]), ['chatflag:mute:flag-2', 'chatflag:ban:flag-2', 'chatflag:dismiss:flag-2']);
+    assert.deepStrictEqual(buttonIds(sent[1]), ['chatflag:mute1h:flag-2', 'chatflag:mute24h:flag-2', 'chatflag:mute:flag-2', 'chatflag:ban:flag-2', 'chatflag:dismiss:flag-2']);
 
     for (const payload of sent) {
         assert.deepStrictEqual(payload.allowedMentions, { parse: [] }, 'no post may ping anybody');
@@ -276,6 +280,8 @@ const CHOICES = [
     { flag: 'flag-1', button: 'ban', status: 'banned', command: 'ban Griefer chatguard flag flag-1 (hardlist) by mod --by mod' },
     { flag: 'flag-1', button: 'unmute', status: 'unmuted', command: 'unmute Griefer --by mod' },
     { flag: 'flag-1', button: 'keep', status: 'kept', command: null },
+    { flag: 'flag-2', button: 'mute1h', status: 'muted', command: 'mute Reviewed 1h chatguard flag flag-2 (jev) by mod --by mod' },
+    { flag: 'flag-2', button: 'mute24h', status: 'muted', command: 'mute Reviewed 24h chatguard flag flag-2 (jev) by mod --by mod' },
     { flag: 'flag-2', button: 'mute', status: 'muted', command: 'mute Reviewed chatguard flag flag-2 (jev) by mod --by mod' },
     { flag: 'flag-2', button: 'ban', status: 'banned', command: 'ban Reviewed chatguard flag flag-2 (jev) by mod --by mod' },
     { flag: 'flag-2', button: 'dismiss', status: 'dismissed', command: null }
@@ -484,12 +490,13 @@ test('a click on a card the proxy changed decides nothing and redraws the card',
     assert.deepStrictEqual(buttonIds(it.message.edits[0]), ['chatflag:ban:flag-2', 'chatflag:unmute:flag-2', 'chatflag:keep:flag-2']);
 });
 
-/** The labels on a payload's button row. */
+/** The labels on a payload's button rows, row after row. */
 function buttonLabels(payload) {
-    return payload.components[0].toJSON().components.map(b => b.label);
+    return payload.components.flatMap(row => row.toJSON().components.map(b => b.label));
 }
 
-const TIMED_IDS = ['chatflag:mute:flag-2', 'chatflag:ban:flag-2', 'chatflag:unmute:flag-2', 'chatflag:keep:flag-2'];
+const TIMED_IDS = ['chatflag:mute1h:flag-2', 'chatflag:mute24h:flag-2', 'chatflag:mute:flag-2',
+    'chatflag:ban:flag-2', 'chatflag:unmute:flag-2', 'chatflag:keep:flag-2'];
 
 test('Source: the AI filter with its model when the flag has one, the other sources as before', () => {
     const source = (flag) => fields(chatFlags.buildEmbed(flag).toJSON()).get('Source');
@@ -512,8 +519,8 @@ test('a warned card: the warned title, a warning with no mute, and the review bu
     assert.strictEqual(embed.color, 0xf1c40f);
     assert.strictEqual(fields(embed).get('Action'), 'Warning only, no mute');
     assert.strictEqual(fields(embed).get('Source'), 'AI filter (clef-flash)');
-    assert.deepStrictEqual(buttonIds(sent[0]), ['chatflag:mute:flag-2', 'chatflag:ban:flag-2', 'chatflag:dismiss:flag-2']);
-    assert.deepStrictEqual(buttonLabels(sent[0]), ['Mute', 'Ban', 'Dismiss']);
+    assert.deepStrictEqual(buttonIds(sent[0]), ['chatflag:mute1h:flag-2', 'chatflag:mute24h:flag-2', 'chatflag:mute:flag-2', 'chatflag:ban:flag-2', 'chatflag:dismiss:flag-2']);
+    assert.deepStrictEqual(buttonLabels(sent[0]), ['Mute 1 h', 'Mute 24 h', 'Mute for good', 'Ban', 'Dismiss']);
 });
 
 test('a timed mute: the muted title, the length on Action, and Mute for good before the muted buttons', async () => {
@@ -526,7 +533,9 @@ test('a timed mute: the muted title, the length on Action, and Mute for good bef
     assert.strictEqual(embed.color, 0xe74c3c);
     assert.strictEqual(fields(embed).get('Action'), 'Muted 30 min');
     assert.deepStrictEqual(buttonIds(sent[0]), TIMED_IDS);
-    assert.deepStrictEqual(buttonLabels(sent[0]), ['Mute for good', 'Ban', 'Unmute', 'Keep muted']);
+    assert.deepStrictEqual(buttonLabels(sent[0]), ['Mute 1 h', 'Mute 24 h', 'Mute for good', 'Ban', 'Unmute', 'Keep muted']);
+    assert.deepStrictEqual(sent[0].components.map(row => row.toJSON().components.length), [3, 3],
+        'the mutes on one row, the muted buttons on the next');
 });
 
 test('the Action field of a timed mute gives hours from 60 minutes up', () => {
@@ -599,9 +608,9 @@ test('the card follows the proxy from review to warned to a timed mute to a mute
         return [embed.title, fields(embed).get('Action'), buttonIds(edit).map(id => id.split(':')[1]).join(',')];
     });
     assert.deepStrictEqual(drawn, [
-        ['Chat flag: warned automatically', 'Warning only, no mute', 'mute,ban,dismiss'],
-        ['Chat flag: muted automatically', 'Muted 30 min', 'mute,ban,unmute,keep'],
-        ['Chat flag: muted automatically', 'Muted 4 h', 'mute,ban,unmute,keep'],
+        ['Chat flag: warned automatically', 'Warning only, no mute', 'mute1h,mute24h,mute,ban,dismiss'],
+        ['Chat flag: muted automatically', 'Muted 30 min', 'mute1h,mute24h,mute,ban,unmute,keep'],
+        ['Chat flag: muted automatically', 'Muted 4 h', 'mute1h,mute24h,mute,ban,unmute,keep'],
         ['Chat flag: muted automatically', 'Muted for good', 'ban,unmute,keep']
     ]);
     assert.strictEqual(sent.length, 1, 'edits, never a second card');
@@ -638,6 +647,60 @@ test('a click that lands while the sync pass redraws the card leaves the card cl
     const last = card.edits[card.edits.length - 1];
     assert.deepStrictEqual(last.components, [], 'the redraw must not put the buttons back');
     assert.match(fields(last.embeds[0].toJSON()).get('Decision'), /^Banned by moda/);
+});
+
+for (const [button, minutes, length] of [['mute1h', 60, '1 h'], ['mute24h', 24 * 60, '24 h']]) {
+    test(`${button}: the claim keeps ${minutes} minutes, and the reply and the Decision say ${length}`, async () => {
+        const it = click(button, 'flag-2');
+        await chatFlags.handleButton(it, CONFIG);
+
+        assert.strictEqual(flags['flag-2'].decidedMinutes, minutes);
+        assert.ok(it.replies[0].startsWith(`✅ Muted **Reviewed** for ${length}. Sent `), it.replies[0]);
+        assert.match(fields(it.message.edits[0].embeds[0].toJSON()).get('Decision'),
+            new RegExp(`^Muted for ${length} by mod, <t:\\d+:f>$`));
+
+        const late = click('ban', 'flag-2', { userId: 'd-b', username: 'modb' });
+        await chatFlags.handleButton(late, CONFIG);
+        assert.strictEqual(late.replies[0], `Already handled by **mod** (muted for ${length}).`);
+    });
+}
+
+test('Mute for good stores no length, and its Decision says for good', async () => {
+    const it = click('mute', 'flag-2');
+    await chatFlags.handleButton(it, CONFIG);
+
+    assert.ok(!('decidedMinutes' in flags['flag-2']));
+    assert.match(fields(it.message.edits[0].embeds[0].toJSON()).get('Decision'), /^Muted for good by mod, /);
+});
+
+test('every kind of card keeps each row at five buttons or fewer', () => {
+    for (const change of [{}, { action: 'warned' }, { action: 'muted', muteMinutes: 30 }, { action: 'muted', muteMinutes: null }]) {
+        const rows = chatFlags.buildComponents({ ...flags['flag-2'], ...change });
+        for (const row of rows) assert.ok(row.toJSON().components.length <= 5, JSON.stringify(change));
+    }
+});
+
+test('a Mute 24 h click that lands while the sync pass redraws the card keeps the length on the Decision', async () => {
+    delete flags['flag-1'];
+    const ch = channel();
+    await chatFlags.postOpenFlags(CONFIG, { channel: ch });
+    const card = messages.get('msg-1');
+    flags['flag-2'].context = [...(flags['flag-2'].context || []), { at: new Date('2026-09-25T10:00:09Z'), text: 'one more' }];
+
+    card.edit = async (payload) => {
+        card.edits.push(payload);
+        if (card.edits.length === 1) {
+            Object.assign(flags['flag-2'], {
+                status: 'muted', decidedBy: 'd-a', decidedName: 'moda', decidedAt: new Date(), decidedMinutes: 24 * 60
+            });
+        }
+        return card;
+    };
+    await chatFlags.postOpenFlags(CONFIG, { channel: ch });
+
+    const last = card.edits[card.edits.length - 1];
+    assert.deepStrictEqual(last.components, []);
+    assert.match(fields(last.embeds[0].toJSON()).get('Decision'), /^Muted for 24 h by moda/);
 });
 
 // What Bifrost's chatguard writes on an in-game /unmute: only while the flag is still open.

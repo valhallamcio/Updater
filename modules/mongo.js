@@ -1756,10 +1756,11 @@ module.exports = {
      * @param {string} status 'banned', 'unmuted', 'kept', 'muted' or 'dismissed'.
      * @param {string} decidedBy Discord id of whoever clicked.
      * @param {string} decidedName Their username.
+     * @param {number} [decidedMinutes] The length a timed mute button set.
      * @returns {Promise<object>} The updateOne result. `matchedCount` 0 means the caller
      *     must stop there.
      */
-    claimChatFlag: async function (id, action, status, decidedBy, decidedName) {
+    claimChatFlag: async function (id, action, status, decidedBy, decidedName, decidedMinutes) {
         if (!mainClientConnected) {
             await mongoClient.connect();
             mainClientConnected = true;
@@ -1773,7 +1774,8 @@ module.exports = {
                     status: String(status),
                     decidedBy: String(decidedBy),
                     decidedName: String(decidedName),
-                    decidedAt: new Date()
+                    decidedAt: new Date(),
+                    ...(typeof decidedMinutes === 'number' ? { decidedMinutes } : {})
                 }
             });
     },
