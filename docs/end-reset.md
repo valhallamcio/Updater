@@ -64,3 +64,8 @@ and manifest.
 - The claim check reads only the team files named in the plan (kept and moved teams), not every
   team file on the server.
 - Verify reads the 26.x layout only. Apply refuses a plan for another version.
+- A plan job sets `active: false` a few seconds before it writes `planId`, `planSha256` and `summary`. Read the job again after that.
+- `apply` writes `request.json` and the reboot at insert time, so the plan must still match at the reboot: the mod re-plans at boot and aborts with no change when the claim set or a target changed.
+- On a warm-boot (standby supervisor) server the reboot is a warm reboot. The daily batch reads the uptime from the supervisor `state.json`, so an apply with `fireAt` before the batch gives one restart that day.
+- World data of other mods (`the_end/data/*.dat`) is not rewritten. Oritech pipe networks in a moved chunk need a re-place after the boot; EnderIO conduit bundles rebuild their node on load. Steps: tickets-valhalla `workflows/end-wipe.md`.
+- Job inserts from a shell: tickets-valhalla `scripts/end-reset-job.cjs`.
