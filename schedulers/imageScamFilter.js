@@ -20,7 +20,8 @@
  * does not reach back far enough. The card counts every deleted message and channel.
  *
  * Bots, webhooks, staff (Manage Messages or a staff role) and the ignored channels (or their
- * category or parent) are skipped. A message is scored once per image and acted on once.
+ * category or parent) are skipped. With gerald on, staff images are still scored, and only a
+ * Gerald hit acts on them. A message is scored once per image and acted on once.
  * The filter fails open: a SubQ error or timeout lets the message through with a warn line,
  * and a run of failures posts one notice to the alert channel per hour at most.
  *
@@ -248,9 +249,10 @@ module.exports = {
         if (message.author.bot || message.webhookId || message.system) return { skipped: 'bot' };
         if (this.isIgnored(message.channel, config)) return { skipped: 'ignored-channel' };
         const member = message.member;
-        if (this.isStaff(member, config)) return { skipped: 'staff' };
+        const staff = this.isStaff(member, config);
+        if (staff && !config.gerald.enabled) return { skipped: 'staff' };
 
-        const incident = this.activeIncident(message.guildId, message.author.id, now());
+        const incident = !staff && this.activeIncident(message.guildId, message.author.id, now());
         if (incident) {
             if (seen.has(message.id) && seen.get(message.id).acted) return { skipped: 'acted' };
             if (!hasImagesOrLinks(message)) return { skipped: 'no-images-or-links' };
@@ -283,7 +285,7 @@ module.exports = {
                 const answer = scamImages.readAnswer(await limit(() => client.decide(body)));
                 if (!result || answer.score > result.score) result = answer;
                 if (answer.gerald !== null && (gerald === null || answer.gerald > gerald)) gerald = answer.gerald;
-                if (answer.score >= config.threshold) break;
+                if (!staff && answer.score >= config.threshold) break;
             }
         } catch (error) {
             await this.noteFailure(error, config, deps);
@@ -294,7 +296,7 @@ module.exports = {
         sessionLogger.debug(LOG, 'Message ' + message.id + ' from ' + message.author.id + ': ' + plural(loaded.length, 'image') + ', score ' + result.score.toFixed(3) +
             (gerald === null ? '' : ', gerald ' + gerald.toFixed(3)));
         const geraldHit = config.gerald.enabled && gerald !== null && gerald >= config.gerald.threshold;
-        if (result.score < config.threshold) {
+        if (staff || result.score < config.threshold) {
             if (!geraldHit) return { score: result.score, kind: result.kind, gerald };
             if (state.acted) return { skipped: 'acted' };
             state.acted = true;

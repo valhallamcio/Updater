@@ -245,6 +245,24 @@ test('staff are skipped: Manage Messages or a staff role', async () => {
     assert.strictEqual(alert.sent.length, 0);
 });
 
+test('with gerald on, staff get the Gerald check only', async () => {
+    const channel = makeChannel('chan-1');
+    const member = makeMember({ roles: ['role-staff'] });
+    const scam = makeMessage(channel, { member });
+    const gerald = makeMessage(channel, { member: makeMember({ staff: true }) });
+    scores.push({ scam: 0.99, gerald: 0.1 }, { scam: 0.99, gerald: 0.95 });
+
+    const scamResult = await filter.onMessage(scam, GERALD_CONFIG, deps());
+    const geraldResult = await filter.onMessage(gerald, GERALD_CONFIG, deps());
+
+    assert.strictEqual(scamResult.score, 0.99);
+    assert.strictEqual(scam.deleted, false);
+    assert.strictEqual(member.timeouts.length, 0);
+    assert.deepStrictEqual(geraldResult, { gerald: 0.95, deleted: true });
+    assert.strictEqual(gerald.deleted, true);
+    assert.strictEqual(alert.sent.length, 0);
+});
+
 test('bots and webhooks are skipped', async () => {
     const channel = makeChannel('chan-1');
     const fromBot = makeMessage(channel, { author: Object.assign({}, user, { bot: true }) });

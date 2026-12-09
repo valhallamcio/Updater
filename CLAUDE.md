@@ -87,7 +87,7 @@ schedulers/       # Auto-discovered background tasks (plugin architecture)
      - `rebootScheduler.js` - Scheduled server reboots
      - `serverStatusMonitor.js` - Live Discord status embeds
      - `tabConfigUpdater.js` - Tab list configuration updates with backups
-     - `imageScamFilter.js` - Scores guild image posts with SubQ Snap (`modules/scamImages.js`, `modules/subq.js`, key `SUBQ_API_KEY`); a hit deletes, times out, sweeps the author's burst and posts a card. With `gerald.enabled` the same request asks a Gerald meme question; a Gerald hit only deletes the message and logs one line. `scripts/scam-image-eval.js` scores a folder with the same request (`--gerald` adds that question)
+     - `imageScamFilter.js` - Scores guild image posts with SubQ Snap (`modules/scamImages.js`, `modules/subq.js`, key `SUBQ_API_KEY`); a hit deletes, times out, sweeps the author's burst and posts a card. With `gerald.enabled` the same request asks a Gerald meme question; a Gerald hit only deletes the message and logs one line, staff included (staff skip the scam check only). `scripts/scam-image-eval.js` scores a folder with the same request (`--gerald` adds that question)
 
 ## Critical Architecture Concepts
 
