@@ -21,7 +21,9 @@
 
 const sharp = require('sharp');
 
-const MODEL = 'subq-snap-1.2';
+// Pinned, not "latest". On 2026-12-09 snap 1.1, 1.2, 1.3, latest and preview gave the same
+// scores to the last digit.
+const MODEL = 'subq-snap-1.3';
 // SubQ takes up to 4 images per request, 4 MiB each decoded. Above about 1.6 megapixels
 // an image costs more and scores no better.
 const MAX_PER_REQUEST = 4;
@@ -108,7 +110,8 @@ async function prepareImage(input) {
 /**
  * The request body for up to four images of one message.
  * @param {Array<{mediaType: string, buffer: Buffer}>} images Prepared images.
- * @param {{gerald?: boolean}} [options] gerald: ask the Gerald question too.
+ * @param {{gerald?: boolean, model?: string}} [options] gerald: ask the Gerald question too.
+ *     model: a pinned SubQ model id instead of MODEL.
  * @returns {object} The JSON body for POST /v1/systemone.
  */
 function buildRequest(images, options = {}) {
@@ -116,7 +119,7 @@ function buildRequest(images, options = {}) {
         throw new Error('a SubQ request takes 1 to ' + MAX_PER_REQUEST + ' images');
     }
     return {
-        model: MODEL,
+        model: options.model || MODEL,
         state: STATE,
         images: images.map(image => ({ mediaType: image.mediaType, base64: image.buffer.toString('base64') })),
         questions: options.gerald ? Object.assign({}, QUESTIONS, { gerald: GERALD }) : QUESTIONS

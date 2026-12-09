@@ -169,6 +169,8 @@ module.exports = {
         "rememberMinutes": 30,
         "sweepMinutes": 10,
         "requestTimeoutMs": 15000,
+        // a pinned SubQ model id; empty uses MODEL in modules/scamImages.js
+        "model": "",
         // a Gerald hit only deletes the message
         "gerald": {
             "enabled": false,
@@ -195,6 +197,7 @@ module.exports = {
         config.requestTimeoutMs = Math.max(1000, number(config.requestTimeoutMs, 15000));
         config.ignoreChannelIds = (config.ignoreChannelIds || []).map(String);
         config.staffRoleIds = (config.staffRoleIds || []).map(String);
+        config.model = String(config.model || '') || scamImages.MODEL;
         const gerald = Object.assign({}, this.defaultConfig.gerald, config.gerald || {});
         config.gerald = { enabled: gerald.enabled === true, threshold: number(gerald.threshold, 0.5) };
         return config;
@@ -227,7 +230,7 @@ module.exports = {
         client.on('messageCreate', check);
         // Discord adds a link's embed a moment after the message, in an update.
         client.on('messageUpdate', (before, after) => check(after));
-        sessionLogger.info(LOG, 'Image scam filter on (' + config.mode + ' mode, threshold ' + config.threshold +
+        sessionLogger.info(LOG, 'Image scam filter on (' + config.model + ', ' + config.mode + ' mode, threshold ' + config.threshold +
             ', gerald ' + (config.gerald.enabled ? 'on at ' + config.gerald.threshold : 'off') + ')');
     },
 
@@ -276,7 +279,7 @@ module.exports = {
         let gerald = null;
         try {
             for (let i = 0; i < loaded.length; i += scamImages.MAX_PER_REQUEST) {
-                const body = scamImages.buildRequest(loaded.slice(i, i + scamImages.MAX_PER_REQUEST), { gerald: config.gerald.enabled });
+                const body = scamImages.buildRequest(loaded.slice(i, i + scamImages.MAX_PER_REQUEST), { gerald: config.gerald.enabled, model: config.model });
                 const answer = scamImages.readAnswer(await limit(() => client.decide(body)));
                 if (!result || answer.score > result.score) result = answer;
                 if (answer.gerald !== null && (gerald === null || answer.gerald > gerald)) gerald = answer.gerald;

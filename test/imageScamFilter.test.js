@@ -362,7 +362,7 @@ test('the request has the images in the images field as plain base64, four per r
     assert.deepStrictEqual(calls.map(body => body.images.length), [4, 2]);
     for (const body of calls) {
         assert.deepStrictEqual(Object.keys(body).sort(), ['images', 'model', 'questions', 'state']);
-        assert.strictEqual(body.model, 'subq-snap-1.2');
+        assert.strictEqual(body.model, 'subq-snap-1.3');
         assert.strictEqual(typeof body.state, 'string');
         assert.ok(!JSON.stringify(body.state).includes('image_url'));
         assert.strictEqual(body.questions.scam.type, 'noul');
@@ -559,6 +559,13 @@ test('a scam hit with gerald on keeps the scam action; in log mode a Gerald imag
     assert.strictEqual(logged.deleted, true);
     assert.strictEqual(logMember.timeouts.length, 0);
     assert.strictEqual(alert.sent.length, 2);
+});
+
+test('the model comes from the config, and an empty one is the pinned default', async () => {
+    assert.strictEqual(filter.settings({}).model, 'subq-snap-1.3');
+    const config = filter.settings(Object.assign({}, CONFIG, { model: 'subq-snap-1.1' }));
+    await filter.onMessage(makeMessage(makeChannel('chan-1')), config, deps());
+    assert.strictEqual(calls[0].model, 'subq-snap-1.1');
 });
 
 test('gerald settings: off by default, threshold 0.5 when not given', () => {

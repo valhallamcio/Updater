@@ -4,7 +4,7 @@
  * one image per request, and prints the score and the scam kind per file. --gerald asks the
  * Gerald question too and adds its score.
  *
- *   SUBQ_API_KEY=... node scripts/scam-image-eval.js [--threshold 0.3] [--gerald [--gerald-threshold 0.5]] <file or folder>...
+ *   SUBQ_API_KEY=... node scripts/scam-image-eval.js [--threshold 0.3] [--gerald [--gerald-threshold 0.5]] [--model subq-snap-1.3] <file or folder>...
  *
  * The key is read from the environment only. Each image costs 66 to about 1,600 input tokens.
  */
@@ -36,15 +36,17 @@ async function main() {
     let threshold = 0.3;
     let gerald = false;
     let geraldThreshold = 0.5;
+    let model = scamImages.MODEL;
     const inputs = [];
     for (let i = 0; i < args.length; i++) {
         if (args[i] === '--threshold') threshold = Number(args[++i]);
         else if (args[i] === '--gerald') gerald = true;
         else if (args[i] === '--gerald-threshold') geraldThreshold = Number(args[++i]);
+        else if (args[i] === '--model') model = args[++i];
         else inputs.push(args[i]);
     }
     if (!process.env.SUBQ_API_KEY || !inputs.length) {
-        console.error('Usage: SUBQ_API_KEY=... node scripts/scam-image-eval.js [--threshold 0.3] [--gerald [--gerald-threshold 0.5]] <file or folder>...');
+        console.error('Usage: SUBQ_API_KEY=... node scripts/scam-image-eval.js [--threshold 0.3] [--gerald [--gerald-threshold 0.5]] [--model subq-snap-1.3] <file or folder>...');
         process.exit(2);
     }
 
@@ -58,7 +60,7 @@ async function main() {
             const file = files[index];
             try {
                 const image = await scamImages.prepareImage(fs.readFileSync(file));
-                const answer = scamImages.readAnswer(await client.decide(scamImages.buildRequest([image], { gerald })));
+                const answer = scamImages.readAnswer(await client.decide(scamImages.buildRequest([image], { gerald, model })));
                 rows[index] = { file, image, answer };
             } catch (error) {
                 rows[index] = { file, error: error.message };
@@ -94,7 +96,7 @@ async function main() {
         ] : []).join(' | ') + ' |');
         if (gerald && answer.gerald !== null && answer.gerald >= geraldThreshold) geraldHits++;
     }
-    console.log('\n' + hits + ' of ' + rows.length + ' at or above ' + threshold);
+    console.log('\nModel ' + model + ': ' + hits + ' of ' + rows.length + ' at or above ' + threshold);
     if (gerald) console.log(geraldHits + ' of ' + rows.length + ' Gerald at or above ' + geraldThreshold);
 }
 
