@@ -14,7 +14,9 @@
  *  - the request has the images in the top-level images field as plain base64,
  *  - after a hit the author's later image or link messages go without SubQ and edit the card,
  *  - the sweep deletes the author's messages of the last sweepMinutes in every readable,
- *    not ignored channel, fetches only where the cache is short, and the card counts them.
+ *    not ignored channel, fetches only where the cache is short, and the card counts them,
+ *  - with gerald on, the same request asks the Gerald question; a Gerald hit only deletes the
+ *    message (no timeout, card or sweep), and a scam hit keeps the scam action.
  *
  * SubQ, the image download and every Discord object are fakes passed in as deps, so nothing
  * here can reach SubQ or Discord.
@@ -72,17 +74,24 @@ beforeEach(() => {
     user = { id: 'user-1', tag: 'hacked#0001', bot: false, createdTimestamp: NOW - 400 * 86400000 };
 });
 
-/** One SubQ answer per call, in order. A number is a score, an Error is thrown. */
+const GERALD_CONFIG = filter.settings(Object.assign({}, CONFIG, { gerald: { enabled: true, threshold: 0.5 } }));
+
+/**
+ * One SubQ answer per call, in order. A number is a score, {scam, gerald} sets both, an Error
+ * is thrown. The Gerald answer is there only when the request asked for it.
+ */
 const fakeSubq = {
     decide: async body => {
         calls.push(body);
         const next = scores.length ? scores.shift() : 0.01;
         if (next instanceof Error) throw next;
+        const scam = typeof next === 'number' ? next : next.scam;
+        const gerald = typeof next === 'number' ? 0.01 : next.gerald;
         return {
-            answers: {
-                scam: { type: 'noul', noul: next },
+            answers: Object.assign({
+                scam: { type: 'noul', noul: scam },
                 kind: { type: 'choice', choice: 'fake_payout', probabilities: { fake_payout: 0.9, none: 0.1 } }
-            },
+            }, body.questions.gerald ? { gerald: { type: 'noul', noul: gerald } } : {}),
             usage: { input_tokens: 700, output_tokens: 0 }
         };
     }
@@ -484,6 +493,78 @@ test('a burst message scored at the same time as the hit joins the burst', async
     assert.strictEqual(member.timeouts.length, 1);
     assert.strictEqual(alert.sent.length, 1);
     assert.match(field(lastCard(), 'Deleted'), /^2 messages in 2 channels/);
+});
+
+test('a Gerald hit deletes the message only: no timeout, no card, no sweep, no memory', async () => {
+    const channel = makeChannel('chan-1');
+    const member = makeMember();
+    const earlier = makeMessage(channel, { at: NOW - 2 * MINUTE });
+    channel.messages.cache.set(earlier.id, earlier);
+    const message = makeMessage(channel, { member });
+    scores.push({ scam: 0.02, gerald: 0.97 });
+
+    const result = await filter.onMessage(message, GERALD_CONFIG, deps());
+
+    assert.deepStrictEqual(result, { gerald: 0.97, deleted: true });
+    assert.ok(calls[0].questions.gerald);
+    assert.strictEqual(message.deleted, true);
+    assert.strictEqual(earlier.deleted, false);
+    assert.strictEqual(member.timeouts.length, 0);
+    assert.strictEqual(alert.sent.length, 0);
+    assert.deepStrictEqual(channel.bulkDeleted, []);
+    assert.match(logs.join('\n'), /Gerald image from hacked#0001 \(user-1\) in chan-1 deleted, score 0\.970/);
+    assert.strictEqual((await filter.onMessage(message, GERALD_CONFIG, deps())).skipped, 'acted');
+
+    // The author is not remembered: the next image is scored again.
+    scores.push({ scam: 0.02, gerald: 0.1 });
+    const next = makeMessage(channel, { member });
+    assert.strictEqual((await filter.onMessage(next, GERALD_CONFIG, deps())).gerald, 0.1);
+    assert.strictEqual(next.deleted, false);
+    assert.strictEqual(calls.length, 2);
+});
+
+test('gerald off asks no Gerald question; under its threshold nothing happens', async () => {
+    const channel = makeChannel('chan-1');
+    const off = makeMessage(channel);
+    scores.push({ scam: 0.02, gerald: 0.99 });
+    const offResult = await filter.onMessage(off, CONFIG, deps());
+    assert.strictEqual(calls[0].questions.gerald, undefined);
+    assert.strictEqual(offResult.gerald, null);
+    assert.strictEqual(off.deleted, false);
+
+    const under = makeMessage(channel);
+    scores.push({ scam: 0.02, gerald: 0.49 });
+    assert.strictEqual((await filter.onMessage(under, GERALD_CONFIG, deps())).gerald, 0.49);
+    assert.strictEqual(under.deleted, false);
+    assert.strictEqual(alert.sent.length, 0);
+});
+
+test('a scam hit with gerald on keeps the scam action; in log mode a Gerald image is still deleted', async () => {
+    const channel = makeChannel('chan-1');
+    const member = makeMember();
+    const message = makeMessage(channel, { member });
+    scores.push({ scam: 0.9, gerald: 0.9 });
+    const result = await filter.onMessage(message, GERALD_CONFIG, deps());
+    assert.strictEqual(result.acted, true);
+    assert.strictEqual(message.deleted, true);
+    assert.strictEqual(member.timeouts.length, 1);
+    assert.strictEqual(alert.sent.length, 1);
+
+    filter._reset();
+    const logConfig = filter.settings(Object.assign({}, GERALD_CONFIG, { mode: 'log' }));
+    const logMember = makeMember();
+    const logged = makeMessage(channel, { member: logMember });
+    scores.push({ scam: 0.9, gerald: 0.9 });
+    await filter.onMessage(logged, logConfig, deps());
+    assert.strictEqual(logged.deleted, true);
+    assert.strictEqual(logMember.timeouts.length, 0);
+    assert.strictEqual(alert.sent.length, 2);
+});
+
+test('gerald settings: off by default, threshold 0.5 when not given', () => {
+    assert.deepStrictEqual(filter.settings({}).gerald, { enabled: false, threshold: 0.5 });
+    assert.deepStrictEqual(filter.settings({ gerald: { enabled: true } }).gerald, { enabled: true, threshold: 0.5 });
+    assert.deepStrictEqual(filter.settings({ gerald: { enabled: true, threshold: 0.7 } }).gerald, { enabled: true, threshold: 0.7 });
 });
 
 test('start stays off with one warn line when SUBQ_API_KEY is missing', async () => {

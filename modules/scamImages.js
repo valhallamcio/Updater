@@ -14,6 +14,9 @@
  * SubQ gives one score for the whole request. With the plain "the image promotes a scam"
  * question, a scam image sent with three clean ones fell from 0.81 to 0.39, so the question
  * says one scam image is enough. With it, that same set scored 0.92.
+ *
+ * The "gerald" question rides in the same request when the filter's gerald option is on. It
+ * has its own score and threshold, and a hit there only deletes the message.
  */
 
 const sharp = require('sharp');
@@ -50,6 +53,16 @@ const QUESTIONS = {
             other_scam: 'Another scam that offers free money or a deal that is too good to be true',
             none: 'No scam'
         }
+    }
+};
+
+// The Gerald meme (banned on the Discord 2026-12-09): a tinted, grinning close-up face.
+const GERALD = {
+    type: 'noul',
+    instructions: 'At least one of the attached images shows the "Gerald" meme face: an extreme close-up of a grinning man\'s face that fills the frame, the skin tinted one flat unnatural colour (green, pink, purple, red, white or black), a wide grin with big even teeth, squinting or blank white eyes. Edits that paste that face onto another body (an animal, a person in a hat or uniform, a cartoon, pixel art) count too. Judge each image on its own; one such image is enough.',
+    criteria: {
+        true: 'The tinted grinning close-up face in any colour, cropped to the eyes or pixelated; that face pasted onto an owl, a marmot, a man in glasses, a figure in a uniform, or an emoji.',
+        false: 'Other memes and reaction gifs of real people with normal skin tones, characters that are green by design (Shrek, lizards, frogs, Minecraft mobs), Minecraft screenshots, art, photos of people or pets.'
     }
 };
 
@@ -95,9 +108,10 @@ async function prepareImage(input) {
 /**
  * The request body for up to four images of one message.
  * @param {Array<{mediaType: string, buffer: Buffer}>} images Prepared images.
+ * @param {{gerald?: boolean}} [options] gerald: ask the Gerald question too.
  * @returns {object} The JSON body for POST /v1/systemone.
  */
-function buildRequest(images) {
+function buildRequest(images, options = {}) {
     if (!images.length || images.length > MAX_PER_REQUEST) {
         throw new Error('a SubQ request takes 1 to ' + MAX_PER_REQUEST + ' images');
     }
@@ -105,7 +119,7 @@ function buildRequest(images) {
         model: MODEL,
         state: STATE,
         images: images.map(image => ({ mediaType: image.mediaType, base64: image.buffer.toString('base64') })),
-        questions: QUESTIONS
+        questions: options.gerald ? Object.assign({}, QUESTIONS, { gerald: GERALD }) : QUESTIONS
     };
 }
 
@@ -113,8 +127,8 @@ function buildRequest(images) {
  * Reads the scam score and the scam kind out of a SubQ answer. The kind is only shown on a
  * hit, so when the model picks "none" it falls back to the likeliest scam kind.
  * @param {object} data The response body.
- * @returns {{score: number, kind: string, label: string, kindProbability: number|null, choice: string|null, tokens: number|null}}
- *     "choice" is the model's own pick, "none" included.
+ * @returns {{score: number, kind: string, label: string, kindProbability: number|null, choice: string|null, gerald: number|null, tokens: number|null}}
+ *     "choice" is the model's own pick, "none" included. "gerald" is null when the request did not ask it.
  * @throws When the answer has no scam score.
  */
 function readAnswer(data) {
@@ -142,8 +156,9 @@ function readAnswer(data) {
         label: KINDS[kind],
         kindProbability: kind in probability ? probability[kind] : null,
         choice: kindAnswer.choice || null,
+        gerald: answers.gerald && Number.isFinite(Number(answers.gerald.noul)) ? Number(answers.gerald.noul) : null,
         tokens: data.usage && Number.isFinite(data.usage.input_tokens) ? data.usage.input_tokens : null
     };
 }
 
-module.exports = { MODEL, MAX_PER_REQUEST, MAX_PIXELS, STATE, QUESTIONS, KINDS, EXTENSIONS, prepareImage, buildRequest, readAnswer };
+module.exports = { MODEL, MAX_PER_REQUEST, MAX_PIXELS, STATE, QUESTIONS, GERALD, KINDS, EXTENSIONS, prepareImage, buildRequest, readAnswer };

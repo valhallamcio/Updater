@@ -8,6 +8,10 @@
  * deletes the message, times the author out and posts a card to the alert channel. In log
  * mode the card is the only action.
  *
+ * With gerald.enabled the same request also asks whether an image shows the Gerald meme. A
+ * Gerald score at or over gerald.threshold deletes the message and logs one line: no timeout,
+ * no card, no sweep. It does not depend on the scam mode.
+ *
  * Such an account posts the same scam in many channels at once. After a hit the author is
  * remembered for rememberMinutes: a later message with an image or a link goes without a new
  * SubQ call, and the card is edited, never posted again. Right after the hit, a sweep deletes
@@ -164,7 +168,12 @@ module.exports = {
         "staffRoleIds": [],
         "rememberMinutes": 30,
         "sweepMinutes": 10,
-        "requestTimeoutMs": 15000
+        "requestTimeoutMs": 15000,
+        // a Gerald hit only deletes the message
+        "gerald": {
+            "enabled": false,
+            "threshold": 0.5
+        }
     },
 
     /**
@@ -186,6 +195,8 @@ module.exports = {
         config.requestTimeoutMs = Math.max(1000, number(config.requestTimeoutMs, 15000));
         config.ignoreChannelIds = (config.ignoreChannelIds || []).map(String);
         config.staffRoleIds = (config.staffRoleIds || []).map(String);
+        const gerald = Object.assign({}, this.defaultConfig.gerald, config.gerald || {});
+        config.gerald = { enabled: gerald.enabled === true, threshold: number(gerald.threshold, 0.5) };
         return config;
     },
 
@@ -216,7 +227,8 @@ module.exports = {
         client.on('messageCreate', check);
         // Discord adds a link's embed a moment after the message, in an update.
         client.on('messageUpdate', (before, after) => check(after));
-        sessionLogger.info(LOG, 'Image scam filter on (' + config.mode + ' mode, threshold ' + config.threshold + ')');
+        sessionLogger.info(LOG, 'Image scam filter on (' + config.mode + ' mode, threshold ' + config.threshold +
+            ', gerald ' + (config.gerald.enabled ? 'on at ' + config.gerald.threshold : 'off') + ')');
     },
 
     /**
@@ -224,7 +236,8 @@ module.exports = {
      * @param {object} message A discord.js message.
      * @param {object} config Output of settings().
      * @param {object} [deps] {subq, fetchImage, alertChannel, now} - only tests pass them.
-     * @returns {Promise<object>} What happened: {skipped}, {failed}, {score, kind}, {burst} or {acted, incident}.
+     * @returns {Promise<object>} What happened: {skipped}, {failed}, {score, kind, gerald}, {burst}, {gerald, deleted}
+     *     or {acted, incident}.
      */
     onMessage: async function (message, config, deps = {}) {
         const now = deps.now || Date.now;
@@ -260,11 +273,13 @@ module.exports = {
         if (!loaded.length) return { skipped: 'unreadable' };
 
         let result = null;
+        let gerald = null;
         try {
             for (let i = 0; i < loaded.length; i += scamImages.MAX_PER_REQUEST) {
-                const body = scamImages.buildRequest(loaded.slice(i, i + scamImages.MAX_PER_REQUEST));
+                const body = scamImages.buildRequest(loaded.slice(i, i + scamImages.MAX_PER_REQUEST), { gerald: config.gerald.enabled });
                 const answer = scamImages.readAnswer(await limit(() => client.decide(body)));
                 if (!result || answer.score > result.score) result = answer;
+                if (answer.gerald !== null && (gerald === null || answer.gerald > gerald)) gerald = answer.gerald;
                 if (answer.score >= config.threshold) break;
             }
         } catch (error) {
@@ -273,8 +288,15 @@ module.exports = {
         }
         failures.count = 0;
 
-        sessionLogger.debug(LOG, 'Message ' + message.id + ' from ' + message.author.id + ': ' + plural(loaded.length, 'image') + ', score ' + result.score.toFixed(3));
-        if (result.score < config.threshold) return { score: result.score, kind: result.kind };
+        sessionLogger.debug(LOG, 'Message ' + message.id + ' from ' + message.author.id + ': ' + plural(loaded.length, 'image') + ', score ' + result.score.toFixed(3) +
+            (gerald === null ? '' : ', gerald ' + gerald.toFixed(3)));
+        const geraldHit = config.gerald.enabled && gerald !== null && gerald >= config.gerald.threshold;
+        if (result.score < config.threshold) {
+            if (!geraldHit) return { score: result.score, kind: result.kind, gerald };
+            if (state.acted) return { skipped: 'acted' };
+            state.acted = true;
+            return this.removeGerald(message, gerald);
+        }
 
         // Another message of the same burst can have been hit while this one was scored.
         const raced = this.activeIncident(message.guildId, message.author.id, now());
@@ -284,7 +306,28 @@ module.exports = {
         }
         if (state.acted) return { skipped: 'acted' };
         state.acted = true;
-        return this.act(message, member, result, loaded, config, deps);
+        const outcome = await this.act(message, member, result, loaded, config, deps);
+        // Log mode leaves a scam hit up; a Gerald image still goes.
+        if (geraldHit && !outcome.incident.enforce) await this.removeGerald(message, gerald);
+        return outcome;
+    },
+
+    /**
+     * A Gerald hit: deletes the message and logs one line. No timeout, card, sweep or memory.
+     * @returns {Promise<{gerald: number, deleted: boolean}>}
+     */
+    removeGerald: async function (message, score) {
+        const who = (message.author.tag || message.author.username || message.author.id) + ' (' + message.author.id + ')';
+        try {
+            await message.delete();
+            sessionLogger.info(LOG, 'Gerald image from ' + who + ' in ' + message.channelId + ' deleted, score ' + score.toFixed(3));
+            return { gerald: score, deleted: true };
+        } catch (error) {
+            if (error.code !== UNKNOWN_MESSAGE) {
+                sessionLogger.warn(LOG, 'Could not delete the Gerald image ' + message.id + ' from ' + who + ': ' + error.message);
+            }
+            return { gerald: score, deleted: false };
+        }
     },
 
     /**
