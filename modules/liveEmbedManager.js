@@ -178,12 +178,22 @@ function generateServerEmbed(allServers) {
             }
         }
 
-        if (str) {
-            embed.addFields({
-                name: `Minecraft ${key}`,
-                value: str
-            });
+        // Discord caps a field value at 1024 chars; one long version group made every
+        // edit fail validation ("Received one or more errors") from 2026-12-12 to 12-14.
+        // Split at server lines; later chunks get a blank-looking name.
+        const chunks = [];
+        let cur = "";
+        for (const line of str.split(/(?<=\n)(?=- \*\*)/)) {
+            if (cur && cur.length + line.length > 1024) { chunks.push(cur); cur = ""; }
+            cur += line;
         }
+        if (cur) chunks.push(cur);
+        chunks.forEach((value, i) => {
+            embed.addFields({
+                name: i === 0 ? `Minecraft ${key}` : '\u200b',
+                value
+            });
+        });
     }
 
     embed.setDescription(`Servers online: ${onlineCount}\n*Last updated: <t:${Math.floor(Date.now() / 1000)}:R>*`);
