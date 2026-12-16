@@ -898,6 +898,72 @@ function assertSafeTag(pack) {
 }
 
 /**
+ * Picks the GTNH server zips of the current and the new version, before the stop. The Java
+ * version of each instance comes from its panel image (`java_25` takes the Java_17-26 zip).
+ * The new zip's Java range must hold that version. The reference zip only needs the same
+ * line (Java 8 or 17+), see referencePackFor. The update downloads one pair for the tag,
+ * so all instances must get the same pair.
+ * @param {object} pack Server doc.
+ * @param {string|null} versionOverride Target version, or null for the newest release.
+ * @param {string[]} serverIds Instances of the tag.
+ * @param {function} report Appends a line to the progress log.
+ * @param {object} [deps] {gtnh, client, http} for tests.
+ * @returns {Promise<object|null>} {newest, current}, each a zip from gtnh.getServerPacks, or null after the abort was reported.
+ */
+async function gtnhServerPacks(pack, versionOverride, serverIds, report, deps = {}) {
+    const gtnh = deps.gtnh || require('../modules/gregtechnewhorizons');
+    const client = deps.client || pterodactyl;
+    const aborting = '. Aborting update, nothing was touched.';
+    await report(`\n- Looking for the server zips on ${gtnh.VERSION_HISTORY_URL}...`);
+
+    let packs;
+    try {
+        packs = await gtnh.getServerPacks(deps.http);
+    } catch (error) {
+        await report(`\n- Could not read the GTNH server zips: ${error.message}${aborting}`);
+        return null;
+    }
+    const newestVersion = versionOverride || gtnh.latestVersion(packs);
+    const zipsOf = (version) => packs.filter(p => p.version === version).map(p => `\`${p.name}\``).join(', ') || 'none';
+
+    const picks = [];
+    for (const sid of serverIds) {
+        let image;
+        try {
+            image = await client.getDockerImage(sid);
+        } catch (error) {
+            await report(`\n- Could not read the docker image of ${sid}: ${error.message}${aborting}`);
+            return null;
+        }
+        const java = gtnh.javaFromImage(image);
+        if (java === null) {
+            await report(`\n- The image of ${sid} (\`${image}\`) names no Java version${aborting}`);
+            return null;
+        }
+        const newest = gtnh.serverPackFor(packs, newestVersion, java);
+        if (!newest) {
+            await report(`\n- GTNH ${newestVersion} has no server zip for Java ${java} (${sid}). Listed: ${zipsOf(newestVersion)}${aborting}`);
+            return null;
+        }
+        const current = gtnh.referencePackFor(packs, pack.modpackVersion, java);
+        if (!current) {
+            await report(`\n- Current version ${pack.modpackVersion} has no server zip for Java ${java} (${sid}). Listed: ${zipsOf(pack.modpackVersion)}${aborting}`);
+            return null;
+        }
+        picks.push({ sid, java, newest, current });
+    }
+
+    const first = picks[0];
+    const other = picks.find(p => p.newest.url !== first.newest.url || p.current.url !== first.current.url);
+    if (other) {
+        await report(`\n- ${first.sid} (Java ${first.java}) and ${other.sid} (Java ${other.java}) need different server zips${aborting}`);
+        return null;
+    }
+    await report(` Found \`${first.newest.name}\` and \`${first.current.name}\` (Java ${[...new Set(picks.map(p => p.java))].join(', ')}).`);
+    return { newest: first.newest, current: first.current };
+}
+
+/**
  * Finds the old and new server packs on GitHub releases, for a CurseForge pack that has
  * no CurseForge server pack. Both come from GitHub, so the two compare roots share one
  * layout. Each version comes from its CurseForge file name and must match a release tag.
@@ -1075,6 +1141,7 @@ module.exports = {
         switchLoader,
         changedJars,
         githubServerPacks,
+        gtnhServerPacks,
         serverPackOrigin,
         buildClientServerPacks,
         isHiddenPack,
@@ -1770,81 +1837,45 @@ module.exports = {
         const allServerIds = (serverIds && serverIds.length > 0 ? [...serverIds] : [pack.serverId]).sort();
         const gtnh = require('../modules/gregtechnewhorizons');
         const protectedFiles = perInstanceFiles.forTag(pack.tag);
-        
-        // Get current and latest version URLs
-        let currentVersionUrl = null;
-        let newestVersionUrl = null;
-        
-        // If version override is specified, use that version
-        if (versionOverride) {
-            // Find the specific version in available versions
-            const allVersions = await gtnh.getAllVersions();
-            newestVersionUrl = allVersions.find(url => url.includes(`GT_New_Horizons_${versionOverride}_Server_Java_17-21.zip`));
-            
-            if (!newestVersionUrl) {
-                const errorMsg = `Version ${versionOverride} not found in available GTNH versions!`;
-                sessionLogger.error('UpdateManager', errorMsg);
-                await editProgress(interaction, errorMsg);
-                return;
-            }
-        } else {
-            // Get the latest version
-            newestVersionUrl = await gtnh.getLatestVersion();
-        }
-        
-        // Get current version based on pack info
-        const allVersions = await gtnh.getAllVersions();
-        currentVersionUrl = allVersions.find(url => url.includes(`GT_New_Horizons_${pack.modpackVersion}_Server_Java_17-21.zip`));
-        
-        if (!currentVersionUrl) {
-            const errorMsg = `Current version ${pack.modpackVersion} not found in available GTNH versions!`;
-            sessionLogger.error('UpdateManager', errorMsg);
-            await editProgress(interaction, errorMsg);
-            return;
-        }
-        
-        // Extract version numbers for display
-        const currentVersion = gtnh.extractVersionFromUrl(currentVersionUrl);
-        const newestVersion = gtnh.extractVersionFromUrl(newestVersionUrl);
-        
-        if (currentVersion === newestVersion) {
-            const msg = `Server is already on the latest version (${currentVersion})!`;
-            sessionLogger.info('UpdateManager', msg);
-            await editProgress(interaction, msg);
-            return;
-        }
-        
-        // Start the update process
-        const alert = alertScheduledUpdate.replace("[NEWVERSION]", newestVersion);
-        let progressLog = `Update sequence started for **${pack.name}** (${currentVersion} -> ${newestVersion}).`;
+
+        let progressLog = `Update check started for **${pack.name}** (now ${pack.modpackVersion}).`;
         await editProgress(interaction, progressLog);
         const report = async (text) => {
             progressLog += text;
             await editProgress(interaction, progressLog);
         };
-        
-        for (const sid of allServerIds) await pterodactyl.sendCommand(sid, alert);
-          // Clear working directory
-        safeRm(`./${pack.tag}`);
-        
-        // Check if we have valid version information
-        if (!newestVersion || !currentVersion) {
-            const errorMsg = `Failed to extract version information from URLs. Current: ${currentVersionUrl}, Newest: ${newestVersionUrl}`;
-            sessionLogger.error('UpdateManager', errorMsg);
-            await editProgress(interaction, errorMsg);
+
+        const zips = await gtnhServerPacks(pack, versionOverride, allServerIds, report);
+        if (!zips) return;
+        const currentVersion = zips.current.version;
+        const newestVersion = zips.newest.version;
+
+        const order = gtnh.compareVersions(newestVersion, currentVersion);
+        if (order === 0 || (!versionOverride && order < 0)) {
+            const msg = `Server is already on the latest version (${currentVersion})!`;
+            sessionLogger.info('UpdateManager', msg);
+            await report(`\n- ${msg}`);
             return;
         }
-        
+
+        // Start the update process
+        const alert = alertScheduledUpdate.replace("[NEWVERSION]", newestVersion);
+        await report(`\n\nUpdate sequence started for **${pack.name}** (${currentVersion} -> ${newestVersion}).`);
+
+        for (const sid of allServerIds) await pterodactyl.sendCommand(sid, alert);
+        // Clear working directory
+        safeRm(`./${pack.tag}`);
+
         // Download server packs
         progressLog += `\n- Downloading new server pack (version ${newestVersion})...`;
         await editProgress(interaction, progressLog);
-        await download(newestVersionUrl, `./${pack.tag}/downloads/new/${pack.tag}_${newestVersion}.zip`);
+        await download(zips.newest.url, `./${pack.tag}/downloads/new/${pack.tag}_${newestVersion}.zip`);
 
         for (const sid of allServerIds) await pterodactyl.sendCommand(sid, alert);
 
         progressLog += ` Done!\n- Downloading reference server pack (version ${currentVersion})...`;
         await editProgress(interaction, progressLog);
-        await download(currentVersionUrl, `./${pack.tag}/downloads/old/${pack.tag}_${currentVersion}.zip`);
+        await download(zips.current.url, `./${pack.tag}/downloads/old/${pack.tag}_${currentVersion}.zip`);
 
         for (const sid of allServerIds) await pterodactyl.sendCommand(sid, alert);
 

@@ -830,6 +830,19 @@ module.exports = {
     },
 
     /**
+     * Reads the docker image a server runs, through the client API.
+     * @param {string} serverID Id of the server on Pterodactyl.
+     * @returns {string} For example `ghcr.io/parkervcp/yolks:java_25`.
+     * @throws If the panel gives no image.
+     */
+    getDockerImage: async function (serverID) {
+        const response = await this.safeApiRequest('GET', `${pterodactylHostName}api/client/servers/${serverID}`);
+        const image = response.data && response.data.attributes && response.data.attributes.docker_image;
+        if (typeof image !== 'string' || image === '') throw new Error(`the panel gave no docker image for ${serverID}`);
+        return image;
+    },
+
+    /**
      * Reads a server's startup command through the client API.
      * @param {string} serverID Id of the server on Pterodactyl.
      * @returns {{startup_command: string, raw_startup_command: string}} startup_command has the variables filled in.

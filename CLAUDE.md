@@ -200,7 +200,8 @@ Note: server docs consumed by the updater are served by the Yggdrasil API, which
 - Filters out `clientonly: true` files
 
 **GTNH** (`modules/gregtechnewhorizons.js`)
-- Web scraping (no official API)
+- Server zips come from the links on `www.gtnewhorizons.com/version-history/`. The old `ServerPacks/?raw` listing gives 404 since 2026-12. The zip name holds a Java range that changes by release (`_Server_Java_17-26.zip`, `_Server_Java_8.zip`).
+- `gtnhServerPacks()` in updateManager picks the pair before the stop, from each instance's panel image (`yolks:java_25` takes the 17-26 zip). The reference zip only needs the same line (8 or 17+). Instances that need different zips abort.
 - Exclusion list for files that should never be updated (world data, custom configs)
 
 **GTO** (`modules/gregtechodyssey.js`)
