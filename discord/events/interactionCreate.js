@@ -13,6 +13,7 @@
 const { Events } = require('discord.js');
 const sessionLogger = require('../../modules/sessionLogger');
 const linkFlow = require('../commands/util/linkFlow');
+const commandDeny = require('../../modules/commandDeny');
 
 /**
  * Whether a command is staff-only but was invoked outside a guild.
@@ -49,7 +50,7 @@ module.exports = {
                 sessionLogger.error('InteractionHandler', `No autocomplete command matching ${interaction.commandName} was found.`);
                 return;
             }
-            if (staffCommandOutsideGuild(command, interaction)) {
+            if (staffCommandOutsideGuild(command, interaction) || commandDeny.isDenied(interaction.user.id, command)) {
                 await interaction.respond([]).catch(() => {});
                 return;
             }
@@ -73,6 +74,15 @@ module.exports = {
         if (staffCommandOutsideGuild(command, interaction)) {
             await interaction.reply({
                 content: 'This command only works in the server.',
+                ephemeral: true
+            }).catch(() => {});
+            return;
+        }
+
+        if (commandDeny.isDenied(interaction.user.id, command)) {
+            sessionLogger.warn('InteractionHandler', `Refused /${interaction.commandName} for ${interaction.user.id}: command deny list (${commandDeny.reasonFor(interaction.user.id)})`);
+            await interaction.reply({
+                content: 'This command is not available for your account.',
                 ephemeral: true
             }).catch(() => {});
             return;
