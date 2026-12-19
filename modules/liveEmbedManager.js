@@ -9,6 +9,8 @@ const sessionLogger = require('./sessionLogger');
 let discordClient = null;
 let debounceTimer = null;
 const DEBOUNCE_MS = 2000;
+const BOOT_REFRESH_DELAY_MS = 30 * 1000;
+const PERIODIC_REFRESH_MS = 5 * 60 * 1000;
 
 /**
  * Initializes the live embed manager.
@@ -33,6 +35,12 @@ async function init() {
             scheduleUpdate();
         });
     }
+
+    // State events miss doc changes: a closed server (doc moved to servers-closed) or an edited
+    // name/version stayed listed until some other server changed state (dh 2026-12-19). Redraw at
+    // boot and on a timer; updateAllEmbeds edits only when the state hash changed.
+    setTimeout(scheduleUpdate, BOOT_REFRESH_DELAY_MS);
+    setInterval(scheduleUpdate, PERIODIC_REFRESH_MS).unref?.();
 
     sessionLogger.info('LiveEmbedManager', 'Initialized and listening for Yggdrasil events');
 }
