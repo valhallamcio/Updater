@@ -26,15 +26,14 @@ node server.js       # Direct entry point
 ### Core Components
 
 **Entry Point:** `server.js`
-- Loads `errorHandler` → `initializer` → starts three concurrent services:
-  1. Discord bot (with 5-retry exponential backoff)
-  2. Express API server
-  3. Scheduler manager (auto-loads schedulers)
+- Loads `errorHandler` → `initializer`, then starts:
+  1. Discord bot (with 5-retry exponential backoff) and the scheduler manager (auto-loads schedulers)
+  2. Once Discord is up: the Yggdrasil WebSocket and the live embed manager
 
 **Directory Structure:**
 ```
 discord/          # Discord bot, commands, events, webhooks
-managers/         # High-level orchestration (updateManager, schedulerManager, apiManager)
+managers/         # High-level orchestration (updateManager, schedulerManager)
 modules/          # Reusable utilities and external service adapters
 schedulers/       # Auto-discovered background tasks (plugin architecture)
 ```
@@ -47,7 +46,7 @@ schedulers/       # Auto-discovered background tasks (plugin architecture)
    - Commands auto-load from `discord/commands/`
 
 2. **Manager Layer** (`managers/`)
-   - `updateManager.js` - Core update orchestration (800+ lines)
+   - `updateManager.js` - Core update orchestration
      - `updateCF()` - CurseForge workflow
      - `updateFTB()` - Feed The Beast workflow
      - `updateGTNH()` - GregTech New Horizons workflow
@@ -57,7 +56,6 @@ schedulers/       # Auto-discovered background tasks (plugin architecture)
      `backupAllInstances()` (Phase A), `mergeAndDeployInstance()` / `deployMergedTree()` (Phase B),
      `checkDiskSpace()` and `instanceVaultPath()`. Exported as `_internals` for tests.
    - `schedulerManager.js` - Auto-discovers and starts schedulers
-   - `apiManager.js` - Express REST API (Ko-fi webhook handler)
 
 3. **Module Layer** (`modules/`)
    - **External Service Adapters** (adapter pattern):
@@ -85,8 +83,6 @@ schedulers/       # Auto-discovered background tasks (plugin architecture)
    - Key schedulers:
      - `checkForUpdates.js` - Polls APIs every 6 hours for new versions
      - `rebootScheduler.js` - Scheduled server reboots
-     - `serverStatusMonitor.js` - Live Discord status embeds
-     - `tabConfigUpdater.js` - Tab list configuration updates with backups
      - `imageScamFilter.js` - Scores guild image posts with SubQ Snap (`modules/scamImages.js`, `modules/subq.js`, key `SUBQ_API_KEY`); a hit deletes, times out, sweeps the author's burst and posts a card. With `gerald.enabled` the same request asks a Gerald meme question; a Gerald hit only deletes the message and logs one line, staff included (staff skip the scam check only). `scripts/scam-image-eval.js` scores a folder with the same request (`--gerald` adds that question)
 
 ## Critical Architecture Concepts
@@ -156,15 +152,13 @@ Note: server docs consumed by the updater are served by the Yggdrasil API, which
 - `PTERODACTYL_APIKEY` - Panel API token
 - `DISCORD_TOKEN` - Bot token
 - `CURSEFORGE_APIKEY` - API key
-- `VELOCITY_METRICS_URL` - Metrics endpoint
-- `KOFI_SECRET` - Donation webhook secret
+- `YGGDRASIL_API_TOKEN` - Yggdrasil API token
 
 **`config/config.json`:**
 - `base.exitOnError` - Whether to exit on validation failure
 - `discord.*` - Discord config (active, channel IDs)
 - `pterodactyl.*` - Panel config (hostname, velocity ID)
 - `mongodb.*` - Database config (name, collection)
-- `webApi.*` - Express server config (port)
 - `scheduler.*` - Per-scheduler config (auto-populated on first run)
 
 **`config/messages.json`:**
@@ -175,7 +169,7 @@ Note: server docs consumed by the updater are served by the Yggdrasil API, which
 ### External Service Integration
 
 **Pterodactyl API** (`modules/pterodactyl.js`)
-- All operations have 3-retry logic with 2s delay
+- Most calls go through `safeApiRequest()`: 3 attempts, 2 s then 4 s apart. `sendCommand()` sends once and also returns `{success: true}` on a 502 or a timeout, so a success does not prove that the command ran.
 - Key operations:
   - `sendCommand()` - Execute console commands
   - `sendPowerAction()` - start/stop/restart/kill
@@ -270,8 +264,8 @@ const messages = require('../config/messages.json');
 ### Logging
 ```javascript
 const sessionLogger = require('../modules/sessionLogger');
-sessionLogger.info('Message');
-sessionLogger.error('Error', error);
+sessionLogger.info('Source', 'Message');
+sessionLogger.error('Source', 'What failed:', error);
 ```
 
 ### Server Data Operations
@@ -294,10 +288,9 @@ const status = await pterodactyl.getStatus(serverId);
 ### Discord Notifications
 ```javascript
 const webhook = require('../discord/webhook');
-await webhook.sendEmbed(webhookUrl, {
-  title: 'Title',
-  description: 'Content',
-  color: 0x00ff00
+// Pings nobody unless the message sets allowedMentions.
+await webhook.sendWebhook(channelId, {
+  embeds: [{title: 'Title', description: 'Content', color: 0x00ff00}]
 });
 ```
 
@@ -313,7 +306,7 @@ await webhook.sendEmbed(webhookUrl, {
 - `modules/initializer.js` - Config validation and generation
 
 **Update Orchestration:**
-- `managers/updateManager.js` - Main update logic (800+ lines)
+- `managers/updateManager.js` - Main update logic
 - `modules/comparator.js` - Three-way file comparison
 - `modules/merger.js` - File merging with custom preservation
 
