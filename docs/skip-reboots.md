@@ -19,7 +19,7 @@ Both are off by default. They live in `config.json` under `scheduler.rebootSched
 - Every folder of the server dir is looked at, also one nobody knows. Left out are the world (except `datapacks` and `serverconfig`), logs, backups, caches and copies of load folders that were put aside (`config-old293`): `LEFT_OUT` in the module. A folder that is renamed, away or into place, counts as a change.
 - A missing, failed or old answer fails its check. A failed check means the reboot runs.
 - Each verdict is one log line: `Daily reboot skipped: ...` or `Daily reboot as usual: ...`. A skip names the folders that were not looked at. Skips are also in `reboot_history` as `skippedByRule`.
-- One run has 3 minutes for all servers, because its numbers are read once and a tick sample may be 3 minutes old. That is about 15 servers at 11 s each. The servers after that reboot, and the line `Skip rule: 20 with a limit, 16 skipped, 0 reboot as usual, 4 not decided in time` tells how many.
+- One run has 3 minutes for all servers, because its numbers are read once and a tick sample may be 3 minutes old. That is about 15 small packs at 11 s each; a pack with 1000 folders alone takes about a minute. The servers after that reboot, and the line `Skip rule: 20 with a limit, 16 skipped, 0 reboot as usual, 4 not decided in time` tells how many.
 - `dryRun: true` logs the verdicts and reboots everything.
 - The startup picture (`.cache/skip-reboots.json`, hashes of the settings and the top-level names) is taken within 5 min of a start. A server can skip from the first daily run after a start that VU saw with the rule on.
 - Prometheus needs `PROMETHEUS_RO_TOKEN` in `.env`, like the quiet slots.
