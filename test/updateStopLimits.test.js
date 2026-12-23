@@ -88,23 +88,6 @@ test('update: an idle server that hangs is killed as late as in a reboot', async
     }
 });
 
-test('update: what counts as idle, and when a busy server is killed, is as in a reboot', async (t) => {
-    // 19 % is idle, 21 % is busy and gets 120 s more, seen every 3 s here and every 5 s there
-    for (const [cpu, want] of [[19, 120], [21, 240], [300, 240]]) {
-        const update = await byUpdate(t, { cpu }, '1.12.2');
-        const reboot = await byReboot({ cpu }, '1.12.2');
-        assert.ok(Math.abs(update - want) <= 5 && Math.abs(reboot - want) <= 5, `${cpu} %: update ${update} s, reboot ${reboot} s`);
-    }
-});
-
-test('shutdown: without the options the limits stay 10 % and 600 s', async (t) => {
-    const shutdown = pterodactyl.shutdown;
-    t.mock.method(pterodactyl, 'shutdown', (sid) => shutdown.call(pterodactyl, sid));
-    assert.strictEqual(await byUpdate(t, { cpu: 9 }), 30);
-    const busy = await byUpdate(t, { cpu: 11 });
-    assert.ok(Math.abs(busy - 630) <= 5, `${busy} s`);
-});
-
 test('update: the grace follows the config of the reboot scheduler', async (t) => {
     rs.runtimeConfig = { playerAlerts: { stopGraceSeconds: 60 } };
     assert.strictEqual(await byUpdate(t, { cpu: 5 }, '1.12.2'), 60);

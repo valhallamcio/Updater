@@ -271,8 +271,6 @@ async function freezeAndShutdown(pack, allServerIds, freezeOpts, report, client 
     for (const sid of allServerIds) {
         await client.shutdown(sid, limits.stopGraceSeconds, undefined, undefined, {
             holdKill: () => supervisorHold(sid, sup),
-            idleCpuPercent: limits.killIdleCpuPercent,
-            killMaxWaitSeconds: limits.killIdleMaxWaitSeconds,
             secondSaveSeconds: secondSave.seconds(sid, pack.serverVersion),
         });
         await dropStandbyImage(sid, report, client);
