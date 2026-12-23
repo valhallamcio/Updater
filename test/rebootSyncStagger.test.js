@@ -119,6 +119,25 @@ test('stagger: servers outside a synced group keep today\'s timing', async () =>
     assert.deepStrictEqual(events.filter(e => e.startsWith('sleep:')), ['sleep:900000'], 'the only long wait is the stagger');
 });
 
+test('stagger: the first instance of a synced group goes to the front of the queue', async () => {
+    const saved = rs.playerSync;
+    const servers = ['xxxx0001', 'evol0001', 'yyyy0001', 'evol0002', 'evol0003']
+        .map(serverId => ({ serverId, name: serverId, group: serverId.startsWith('evol') ? 'evol' : '' }));
+    const plan = async (mode, down) => {
+        rs.playerSync = createPlayerSync({ http: fakeHttp(mode, down, []), log: quiet });
+        const { queue, followers } = await rs.planSyncGroupStagger(servers);
+        return { queue: queue.map(s => s.serverId), chain: (followers.get('evol0001') || []).map(s => s.serverId) };
+    };
+    try {
+        assert.deepStrictEqual(await plan('live'), { queue: ['evol0001', 'xxxx0001', 'yyyy0001'], chain: ['evol0002', 'evol0003'] });
+        const asBefore = { queue: servers.map(s => s.serverId), chain: [] };
+        assert.deepStrictEqual(await plan('off'), asBefore);
+        assert.deepStrictEqual(await plan('live', true), asBefore, 'Yggdrasil down');
+    } finally {
+        rs.playerSync = saved;
+    }
+});
+
 test('stagger: mode off and Yggdrasil down keep today\'s timing for the group', async () => {
     for (const opts of [{ mode: 'off' }, { down: true }]) {
         const { events } = await runQueue(opts);

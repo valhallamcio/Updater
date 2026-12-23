@@ -1030,7 +1030,7 @@ module.exports = {
      * keeps today's timing, and a gate error keeps today's timing too.
      * @param {Array} servers The queue.
      * @param {string} [label] Names the run in the log.
-     * @returns {Promise<{queue: Array, followers: Map}>} queue: what the batches run.
+     * @returns {Promise<{queue: Array, followers: Map}>} queue: what the batches run, groups first.
      *   followers: serverId of a group's first instance -> the instances after it, in order.
      */
     planSyncGroupStagger: async function (servers, label = 'Daily reboot') {
@@ -1050,7 +1050,9 @@ module.exports = {
             sessionLogger.info('RebootScheduler',
                 `Sync group ${group}: ${first.name} reboots with its batch. ${rest.map(s => s.name).join(', ')} follow one at a time, ${this.syncStaggerMs() / 60000} min after the one before is back up`);
         }
-        return { queue: servers.filter(server => !held.has(server.serverId)), followers };
+        // Groups go first: their chain takes the longest, and mainLoop resets the run after 2 h
+        const rest = servers.filter(server => !held.has(server.serverId) && !followers.has(server.serverId));
+        return { queue: [...servers.filter(server => followers.has(server.serverId)), ...rest], followers };
     },
 
     /**
