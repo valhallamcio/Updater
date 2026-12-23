@@ -2,8 +2,10 @@
  * secondSave.js
  *
  * Decides whether a planned stop gets one more save-all shortly before it. On 1.20.1 and 1.21.1 the
- * stop sometimes breaks off or hangs before it has saved the dimensions, and what changed since the
- * last save is lost. The first save runs 90 s before the stop, this one 15 s before it.
+ * stop sometimes breaks off or hangs in its world save. Entities, the data files in world/data and
+ * level.dat then stay as the last save left them. Blocks and chests are written before that, when
+ * the stop unloads the chunks; only a hang can lose chunks that were not unloaded yet. The first
+ * save runs 90 s before the stop, this one 15 s before it.
  *
  * Config: scheduler.rebootScheduler.playerAlerts.secondSaveSeconds, default 15, at most 60. 0 (or
  * anything that is no positive number) turns it off.
