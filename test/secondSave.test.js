@@ -180,7 +180,7 @@ test('countdown: a save of 29 s moves neither the countdown nor the stop, and co
     assert.deepStrictEqual(r.power, ['stop']);
 });
 
-test('countdown: a second save that never answers or fails holds up nothing', async () => {
+test('countdown: a second save that never answers or fails holds up nothing', { timeout: 10000 }, async () => {
     const hang = () => new Promise(() => {});
     const fail = async () => { throw new Error('Command failed with status 500'); };
     for (const answer of [hang, fail]) {
@@ -231,6 +231,14 @@ test('a window shorter than the flush wait: the second save runs 15 s before the
     }
 });
 
+test('an entry left over from an earlier reboot does not cost this one its second save', async () => {
+    for (const minutes of [0, 2]) {
+        game = fakeGame();
+        rs.secondSaves.set(SID, { startedAt: clock - 3600e3, seconds: 15, sent: true });
+        assert.strictEqual((await reboot(MODERN, { minutes })).saves.length, 2, `${minutes} min`);
+    }
+});
+
 test('a panel that blocks the last seconds: the late second save still gets 10 s before the stop', async () => {
     for (const [blocked, want] of [[17, 7], [25, 15]]) {
         // The command of second 20 answers after `blocked` s: the save starts 3 s before the end, or 5 s after it
@@ -242,48 +250,58 @@ test('a panel that blocks the last seconds: the late second save still gets 10 s
     }
 });
 
-// --- pterodactyl.shutdown (pack updates; real timers, 1 "second" is 1 ms or less) ---
+// --- pterodactyl.shutdown (pack updates) ---
 
-/** Runs shutdown with a stop that never ends, so that it ends in the kill. Returns the calls with their times. */
-async function shutdown(t, opts, second = async () => ({ success: true })) {
-    t.mock.restoreAll();
-    t.mock.method(sessionLogger, 'info', () => {});
-    t.mock.method(sessionLogger, 'warn', () => {});
-    const calls = [];
-    let saves = 0;
-    const from = Date.now();
-    t.mock.method(pterodactyl, 'sendCommand', (id, cmd) => {
-        calls.push([cmd, Date.now() - from]);
-        return ++saves === 2 ? second() : Promise.resolve({ success: true });
-    });
-    t.mock.method(pterodactyl, 'sendPowerAction', async (id, action) => { calls.push([action, Date.now() - from]); });
-    t.mock.method(pterodactyl, 'getStatus', async () => ({ attributes: { current_state: 'stopping', resources: { cpu_absolute: 2 } } }));
-    await pterodactyl.shutdown(SID, 0.1, 0.02, 0.3, opts);
-    return calls;
+/**
+ * shutdown() with its own defaults (90 s wait, 30 s grace, a look every 3 s) on the fake clock.
+ * Times are in seconds from its start.
+ */
+async function shutdown(t, opts) {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    try {
+        const from = clock;
+        let done = false;
+        const ended = pterodactyl.shutdown(SID, undefined, undefined, undefined, opts).finally(() => { done = true; });
+        for (let second = 0; ; second++) {
+            await new Promise(r => setImmediate(r));
+            if (done) break;
+            assert.ok(second < 600, 'shutdown still waits after 10 min');
+            clock += 1000;
+            t.mock.timers.tick(1000);
+        }
+        await ended;
+        return {
+            saves: game.ran.filter(r => r.cmd === 'save-all').map(r => (r.sentAt - from) / 1000),
+            power: game.power.map(p => [p.action, (p.at - from) / 1000]),
+        };
+    } finally {
+        t.mock.timers.reset();
+    }
 }
 
-test('shutdown: the second save-all runs inside the same wait, and the kill grace counts from its end', async (t) => {
-    const calls = await shutdown(t, { secondSaveSeconds: 0.1 });
-    assert.deepStrictEqual(calls.map(c => c[0]), ['save-all', 'save-all', 'stop', 'kill']);
-    const [, second, stop, kill] = calls.map(c => c[1]);
-    assert.ok(second >= 190 && second <= 280, `second save after ${second} ms`);
-    assert.ok(stop >= 290 && stop <= 390, `stop after ${stop} ms`);
-    assert.ok(kill - stop >= 190, `kill ${kill - stop} ms after the stop`);
+test('shutdown: the second save-all runs inside the same wait, and the kill grace is that much longer', async (t) => {
+    game = fakeGame({ stopSeconds: Infinity });
+    assert.deepStrictEqual(await shutdown(t, { secondSaveSeconds: 15 }), { saves: [0, 75], power: [['stop', 90], ['kill', 135]] });
+    assert.ok(sessionLogger.info.mock.calls.some(c => /Second save-all issued/.test(c.arguments[1])));
+});
+
+test('shutdown: a save of 29 s does not cost the stop its grace', async (t) => {
+    game = fakeGame({ saves: [0.5, 29], stopSeconds: 28 });
+    assert.deepStrictEqual((await shutdown(t, { secondSaveSeconds: 15 })).power, [['stop', 90]]);
 });
 
 test('shutdown: one save-all without the option, with 0 and with a lead that does not fit the wait', async (t) => {
-    for (const opts of [undefined, {}, { secondSaveSeconds: 0 }, { secondSaveSeconds: 5 }]) {
-        const calls = await shutdown(t, opts);
-        assert.deepStrictEqual(calls.map(c => c[0]), ['save-all', 'stop', 'kill']);
-        assert.ok(calls[2][1] - calls[1][1] < 190, 'the grace as before');
+    for (const opts of [undefined, {}, { secondSaveSeconds: 0 }, { secondSaveSeconds: 90 }]) {
+        game = fakeGame({ stopSeconds: Infinity });
+        assert.deepStrictEqual(await shutdown(t, opts), { saves: [0], power: [['stop', 90], ['kill', 120]] });
     }
 });
 
 test('shutdown: a second save-all that hangs or fails does not hold the stop', async (t) => {
-    for (const second of [() => new Promise(() => {}), () => Promise.reject(new Error('status 500'))]) {
-        const calls = await shutdown(t, { secondSaveSeconds: 0.1 }, second);
-        assert.deepStrictEqual(calls.map(c => c[0]), ['save-all', 'save-all', 'stop', 'kill']);
-        assert.ok(calls[2][1] <= 390, `stop after ${calls[2][1]} ms`);
+    for (const answer of [() => new Promise(() => {}), async () => { throw new Error('status 500'); }]) {
+        game = fakeGame({ stopSeconds: Infinity, send: (cmd, n) => (n === 2 ? answer() : undefined) });
+        assert.deepStrictEqual((await shutdown(t, { secondSaveSeconds: 15 })).power, [['stop', 90], ['kill', 135]]);
+        assert.strictEqual(game.counts['save-all'], 2);
     }
 });
 

@@ -721,8 +721,9 @@ module.exports = {
             await wait(preSaveWaitSeconds - second);
             if (second) {
                 // Not awaited: a save that does not answer cannot hold the stop
-                this.sendCommand(serverID, "save-all").catch(error =>
-                    sessionLogger.warn('Pterodactyl', `Second save-all failed for ${serverID}: ${error.message}`));
+                this.sendCommand(serverID, "save-all").then(
+                    () => sessionLogger.info('Pterodactyl', `Second save-all issued for ${serverID}`),
+                    error => sessionLogger.warn('Pterodactyl', `Second save-all failed for ${serverID}: ${error.message}`));
                 await wait(second);
                 // The server reads the stop only after this save, so the kill grace starts that much later
                 timeToKill += second;

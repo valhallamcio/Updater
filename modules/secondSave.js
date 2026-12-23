@@ -9,7 +9,8 @@
  * anything that is no positive number) turns it off.
  *
  * Not for 1.12.2 and older, which do not have the fault, and not for an unknown version. Not for a
- * server with a `management` entry, whose first save is confirmed on disk.
+ * server with a `management` entry: a reboot saves it over the protocol, confirmed on disk. In a pack
+ * update, or when the protocol fails, it gets the one save-all.
  */
 
 const managementClient = require('./managementClient');

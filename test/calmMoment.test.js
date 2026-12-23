@@ -22,6 +22,7 @@ afterEach(() => {
     rs.runtimeConfig = savedConfig;
     rs.state.cancelRequested.clear();
     rs.preStopSaves.clear();
+    rs.secondSaves.clear();
     rs.rebootEventState.clear();
 });
 
@@ -325,11 +326,13 @@ test('mongo: the calm answer comes from reboot_calm, by serverId', async (t) => 
 
 test('scheduler: a cancel in the wait leaves the server running', async (t) => {
     const steps = harness(t, { ...ON, pollMs: 5 }, { players: 1, busy: 1 });
+    rs.secondSaves.set(SID, { startedAt: Date.now(), seconds: 15, sent: true });
     const running = reboot({});
     setTimeout(() => assert.strictEqual(rs.cancelServerReboot(SID), true), 50);
     assert.deepStrictEqual(await running, { success: false, reason: 'cancelled' });
     assert.ok(!steps.includes('stop'));
     assert.strictEqual(steps.filter(s => s === 'tell').length, 2, 'the wait message and the cancel message');
+    assert.strictEqual(rs.secondSaves.size, 0, 'the second save of the countdown is forgotten');
 });
 
 test('scheduler: the countdown doc tells Bifrost until when to watch, only when the wait applies', async (t) => {
