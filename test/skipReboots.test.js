@@ -98,7 +98,8 @@ function world() {
         w.calls++;
         if (w.promDown) throw new Error('connect ECONNREFUSED');
         const p = w.prom;
-        const one = (metric, value) => (value === undefined ? [] : [{ metric, value: [params.time || w.now / 1000, String(value)] }]);
+        const early = params.time < w.now / 1000 - HOUR / 1000;
+        const one = (metric, value) => (value === undefined ? [] : [{ metric, value: [params.time, String(value)] }]);
         const mc = { instance: 'one' };
         const q = params.query;
         let result;
@@ -107,9 +108,9 @@ function world() {
         else if (q.startsWith('biforesting_last_sample')) result = one({ server_id: SID }, p.lastSample);
         else if (q.startsWith('process_start')) result = one(mc, p.start);
         else if (q.startsWith('jvm_memory_bytes_max')) result = one(mc, p.heapMax);
-        else if (q.includes('jvm_memory_pool_bytes_used')) result = one(mc, params.time ? p.floorEarly : p.floorNow);
-        else if (q.includes('jvm_memory_bytes_used')) result = one(mc, params.time ? p.heapEarly : p.heapNow);
-        else if (q.includes('biforesting_mspt_ms')) result = one({ server_id: SID }, params.time ? p.tickEarly : p.tickNow);
+        else if (q.includes('jvm_memory_pool_bytes_used')) result = one(mc, early ? p.floorEarly : p.floorNow);
+        else if (q.includes('jvm_memory_bytes_used')) result = one(mc, early ? p.heapEarly : p.heapNow);
+        else if (q.includes('biforesting_mspt_ms')) result = one({ server_id: SID }, early ? p.tickEarly : p.tickNow);
         else throw new Error('unexpected query ' + q);
         return { data: { status: 'success', data: { result } } };
     };

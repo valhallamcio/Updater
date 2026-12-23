@@ -130,8 +130,8 @@ const floorQuery = (selector, range) => `sum by (instance) (min_over_time(jvm_me
 const heapQuery = (selector, range) => `sum by (instance) (min_over_time(jvm_memory_bytes_used{job="mc",area="heap"${selector}}[${range}]))`;
 
 /** The numbers of every server that one query each can give. */
-async function fetchMetrics(cfg, deps = {}) {
-    const q = (query) => prom(cfg, 'query', { query }, deps);
+async function fetchMetrics(cfg, atMs, deps = {}) {
+    const q = (query) => prom(cfg, 'query', { query, time: Math.floor(atMs / 1000) }, deps);
     const [players, start, heapMax, floor, heapFloor, tick, seen] = await Promise.all([
         q('biforesting_players'),
         q('process_start_time_seconds{job="mc"}'),
@@ -502,14 +502,15 @@ function context(cfg, deps = {}) {
         const lists = await Promise.all(['scheduled_reboot', 'end_reset'].map(type => db.getActiveScheduleJobs(type)));
         return lists.flat();
     };
+    const now = deps.now || Date.now;
     return {
         panel: deps.panel || require('./pterodactyl'),
         supervisor: deps.supervisor || require('./supervisorState'),
         log: deps.log || require('./sessionLogger'),
-        now: deps.now || Date.now,
+        now,
         pictureFile: deps.pictureFile || PICTURE_FILE,
         jobs: once(jobs),
-        metrics: once(() => fetchMetrics(cfg, httpDeps)),
+        metrics: once(() => fetchMetrics(cfg, now(), httpDeps)),
         query: (query, atMs) => prom(cfg, 'query', { query, time: Math.floor(atMs / 1000) }, httpDeps),
         /** Time of the first tick sample the new JVM sent, within 30 min of its start, or null. */
         firstTick: async (serverId, bootAt) => {
