@@ -7,6 +7,8 @@ const rebootAlerts = require("../modules/rebootAlerts");
 const managementClient = require("../modules/managementClient");
 const supervisorState = require("../modules/supervisorState");
 const quietSlots = require("../modules/quietSlots");
+const skipReboots = require("../modules/skipReboots");
+const calmMoment = require("../modules/calmMoment");
 const { EmbedBuilder } = require("discord.js");
 const sessionLogger = require("../modules/sessionLogger");
 
@@ -87,6 +89,11 @@ module.exports = {
     quietPlan: null,
     quietBusy: false,
     quietTickMs: 30000,
+
+    // Skipped daily reboots (modules/skipReboots), config.json scheduler.rebootScheduler.skipReboots.
+    // How often the startup picture of a server with a limit above 1 day is checked.
+    skipPictureMs: 300000,
+    skipPictureBusy: false,
 
     // Enhanced state tracking with thread-safe operations
     state: {
@@ -192,6 +199,11 @@ module.exports = {
             sessionLogger.info('RebootScheduler', 'Quiet slots on: each server with player history reboots at its quietest slot');
             setInterval(() => this.quietTick().catch(error =>
                 sessionLogger.error('RebootScheduler', 'Quiet slot tick failed', error.message)), this.quietTickMs);
+        }
+        if (this.skipConfig().enabled) {
+            sessionLogger.info('RebootScheduler', `Skip rule on${this.skipConfig().dryRun ? ' (dry run)' : ''}: limits ${JSON.stringify(this.skipConfig().limitDays)}`);
+            this.skipPictureTick();
+            setInterval(() => this.skipPictureTick(), this.skipPictureMs);
         }
         // No separate first run: it was a setTimeout of the same interval, so tick one ran twice at once
     },
@@ -570,6 +582,7 @@ module.exports = {
         this.state.todayStats.successfulReboots = 0;
         this.state.todayStats.failedReboots = 0;
         this.state.todayStats.skippedReboots = 0;
+        if (this.state.todayStats.skippedByRule) this.state.todayStats.skippedByRule = null;
         this.state.todayStats.retryAttempts = {};
         this.state.todayStats.rebootEndTime = null;
         this.state.todayStats.totalDuration = null;
@@ -606,7 +619,7 @@ module.exports = {
         
         // Apply uptime filtering - only reboot servers with >6 hours uptime
         const uptimeFilterResult = await this.filterServersByUptime(initialEligibleServers, 6);
-        const finalEligibleServers = uptimeFilterResult.eligible;
+        const finalEligibleServers = await this.withoutSkippedReboots(uptimeFilterResult.eligible);
         
         sessionLogger.info('RebootScheduler', `Final servers for reboot after uptime filtering: ${finalEligibleServers.map(s => s.tag).join(', ')}`);
         
@@ -853,7 +866,7 @@ module.exports = {
      */
     runQuietBatch: async function (servers) {
         sessionLogger.info('RebootScheduler', `Quiet slot: ${servers.map(s => s.name || s.tag).join(', ')}`);
-        const { eligible } = await this.filterServersByUptime(servers, 6);
+        const eligible = await this.withoutSkippedReboots((await this.filterServersByUptime(servers, 6)).eligible);
         if (!eligible.length) return;
         this.state.todayStats.totalServers = (this.state.todayStats.totalServers || 0) + eligible.length;
         await this.runRebootBatches(eligible, this.runtimeConfig || this.defaultConfig, { quiet: true });
@@ -862,6 +875,97 @@ module.exports = {
         } catch (error) {
             sessionLogger.warn('RebootScheduler', `Quiet slot stats not saved: ${error.message}`);
         }
+    },
+
+    /** skipReboots config from config.json scheduler.rebootScheduler.skipReboots, with defaults. */
+    skipConfig: function () {
+        return skipReboots.config(this.runtimeConfig && this.runtimeConfig.skipReboots);
+    },
+
+    /**
+     * The servers that reboot today: those the skip rule (modules/skipReboots) lets go without their
+     * daily reboot are left out, one log line each. Rule off, dry run or an error: all of them.
+     */
+    withoutSkippedReboots: async function (servers, deps = {}) {
+        const cfg = this.skipConfig();
+        if (!cfg.enabled) return servers;
+        const candidates = servers.filter(s => skipReboots.limitFor(s.serverId, cfg) > 1);
+        let verdicts;
+        try {
+            verdicts = await skipReboots.decide(candidates, cfg, skipReboots.context(cfg, deps));
+        } catch (error) {
+            sessionLogger.error('RebootScheduler', `Skip rule failed (${error.message}); every server reboots`);
+            return servers;
+        }
+        verdicts.forEach(v => sessionLogger.info('RebootScheduler', `${cfg.dryRun ? '(dry run) ' : ''}${skipReboots.format(v)}`));
+        const skipped = verdicts.filter(v => v.skip);
+        if (cfg.dryRun || !skipped.length) return servers;
+        this.state.todayStats.skippedByRule = [
+            ...(this.state.todayStats.skippedByRule || []),
+            ...skipped.map(v => ({ serverId: v.serverId, tag: v.tag, reason: skipReboots.format(v) })),
+        ];
+        const ids = new Set(skipped.map(v => v.serverId));
+        return servers.filter(s => !ids.has(s.serverId));
+    },
+
+    /** Takes the startup pictures the skip rule compares the panel settings with. Never throws. */
+    skipPictureTick: async function (deps = {}) {
+        if (this.skipPictureBusy) return;
+        this.skipPictureBusy = true;
+        try {
+            const cfg = this.skipConfig();
+            await skipReboots.takePictures(await yggdrasil.getServers(), cfg, skipReboots.context(cfg, deps));
+        } catch (error) {
+            sessionLogger.warn('RebootScheduler', `Startup pictures not taken: ${error.message}`);
+        } finally {
+            this.skipPictureBusy = false;
+        }
+    },
+
+    /** calmMoment config from config.json scheduler.rebootScheduler.calmMoment, with defaults. */
+    calmConfig: function () {
+        return calmMoment.config(this.runtimeConfig && this.runtimeConfig.calmMoment);
+    },
+
+    /** True when this reboot waits for a calm moment after its countdown. */
+    calmApplies: function (server, opts = {}) {
+        return !opts.noStart && calmMoment.applies(this.calmConfig(), server.serverId, this.rebootEventSource(opts));
+    },
+
+    /**
+     * After the countdown, right before the stop: waits until no player is busy (modules/calmMoment).
+     * Returns false when staff cancelled the reboot meanwhile, else true. The countdown's save stays
+     * the one the flush wait counts from, so a calm moment is not waited away.
+     */
+    awaitCalmMoment: async function (server, opts = {}, io = {}) {
+        if (!this.calmApplies(server, opts)) return true;
+        const cfg = this.calmConfig();
+        const ver = server.serverVersion || server.minecraftVersion || server.version;
+        const say = async (text, color) => {
+            if (!rebootAlerts.caps(ver).known) return;
+            await this.sendAlertCommands(server, [`tellraw @a ${JSON.stringify({ text, color })}`], 0, this.getAlertConfig().dryRun);
+        };
+        const result = await calmMoment.waitForCalm(cfg, {
+            read: () => mongo.getRebootCalm(server.serverId),
+            sleep: functions.sleep,
+            now: Date.now,
+            cancelled: () => this.state.cancelRequested.has(server.serverId),
+            onWait: (status) => {
+                sessionLogger.info('RebootScheduler',
+                    `[${server.name}] Waiting for a calm moment, at most ${cfg.windowMs / 60000} min: ${calmMoment.describe(status)}`);
+                say(`[!] The restart waits for a calm moment, at most ${cfg.windowMs / 60000} min. Land, step off and close your screens.`, 'yellow');
+            },
+            ...io,
+        });
+        if (result.outcome === 'cancelled') {
+            this.state.cancelRequested.delete(server.serverId);
+            this.preStopSaves.delete(server.serverId);
+            await say('[!] Restart cancelled.', 'green');
+            return false;
+        }
+        sessionLogger.info('RebootScheduler', `[${server.name}] Calm moment: ${result.outcome} after ${Math.round(result.waitedMs / 1000)} s` +
+            (result.last ? `, ${calmMoment.describe(result.last)}` : ''));
+        return true;
     },
 
     /** Gap between two instances of one synced group: config syncGroupStaggerMinutes, default 15. */
@@ -1254,7 +1358,7 @@ module.exports = {
                     // Warning window also honors a cancel request: returning false means a
                     // staff member cancelled mid-countdown — abort without stopping the server.
                     const warned = await this.executeRebootWarningsEnhanced(server, opts);
-                    if (warned === false) {
+                    if (warned === false || !(await this.awaitCalmMoment(server, opts))) {
                         sessionLogger.warn('RebootScheduler', `[${server.name}] Reboot cancelled before stop`);
                         await this.cancelWarmPrep(server);
                         this.stateOperations.removeActiveReboot(server.serverId);
@@ -1413,6 +1517,8 @@ module.exports = {
         if (opts.requestedBy) doc.requestedBy = opts.requestedBy;
         if (opts.reason) doc.reason = opts.reason;
         if (opts.noStart) doc.noStart = true;
+        // Bifrost watches the players from here until calmUntil (modules/calmMoment)
+        if (this.calmApplies(server, opts)) doc.calmUntil = new Date(doc.fireAt.getTime() + this.calmConfig().windowMs);
 
         let id = Promise.resolve(null);
         try {

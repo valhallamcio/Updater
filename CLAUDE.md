@@ -82,7 +82,7 @@ schedulers/       # Auto-discovered background tasks (plugin architecture)
    - Auto-discovered by `schedulerManager.js`
    - Key schedulers:
      - `checkForUpdates.js` - Polls APIs every 6 hours for new versions
-     - `rebootScheduler.js` - Scheduled server reboots
+     - `rebootScheduler.js` - Scheduled server reboots (skip rule and calm moment, both off: `docs/skip-reboots.md`)
      - `imageScamFilter.js` - Scores guild image posts with SubQ Snap (`modules/scamImages.js`, `modules/subq.js`, key `SUBQ_API_KEY`); a hit deletes, times out, sweeps the author's burst and posts a card. With `gerald.enabled` the same request asks a Gerald meme question; a Gerald hit only deletes the message and logs one line, staff included (staff skip the scam check only). `scripts/scam-image-eval.js` scores a folder with the same request (`--gerald` adds that question)
 
 ## Critical Architecture Concepts

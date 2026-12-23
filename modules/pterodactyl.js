@@ -313,6 +313,24 @@ module.exports = {
     },
 
     /**
+     * Lists a directory for a caller that must tell a failure from an empty directory. One try.
+     * @param {string} serverID Id of the server on Pterodactyl.
+     * @param {string} directory Directory to list.
+     * @returns {Array} Entries as {name, size, is_file, is_symlink, created_at, modified_at, ...}.
+     *   created_at is the inode change time (Wings sends ctime).
+     * @throws On any failure. Wings answers 500 for a directory that is not there.
+     */
+    listFilesOnce: async function (serverID, directory) {
+        apiCallTracker.track('files/list', getCaller());
+        const response = await axios.get(`${pterodactylHostName}api/client/servers/${serverID}/files/list?directory=${encodeURIComponent(directory)}`, {
+            headers: header,
+            timeout: 30000
+        });
+        if (!response.data || !Array.isArray(response.data.data)) throw new Error(`the panel gave no listing of ${directory}`);
+        return response.data.data.map(entry => entry.attributes);
+    },
+
+    /**
      * Gets the one-time upload link of a file.
      * @param {string} serverID Id of the server on Pterodactyl.
      * @returns URL of the upload link.
@@ -840,6 +858,19 @@ module.exports = {
         const image = response.data && response.data.attributes && response.data.attributes.docker_image;
         if (typeof image !== 'string' || image === '') throw new Error(`the panel gave no docker image for ${serverID}`);
         return image;
+    },
+
+    /**
+     * Reads a server through the client API: invocation (the startup command with the variables filled
+     * in), docker_image, limits, and the allocations and variables under relationships.
+     * @param {string} serverID Id of the server on Pterodactyl.
+     * @returns {Object} The server's attributes.
+     * @throws If the panel gives none.
+     */
+    getServerDetails: async function (serverID) {
+        const response = await this.safeApiRequest('GET', `${pterodactylHostName}api/client/servers/${serverID}`);
+        if (!response.data || !response.data.attributes) throw new Error(`the panel gave no details for ${serverID}`);
+        return response.data.attributes;
     },
 
     /**

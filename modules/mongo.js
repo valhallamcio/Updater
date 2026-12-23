@@ -516,6 +516,24 @@ module.exports = {
     },
 
     /**
+     * Reads how calm the players of a server are (valhallamc.reboot_calm, written by Bifrost while a
+     * countdown with calmUntil is open). Shape: modules/calmMoment.js.
+     * @param {string} serverId Pterodactyl server id.
+     * @returns {object|null} The doc, or null when there is none.
+     */
+    getRebootCalm: async function (serverId) {
+        if (!mainClientConnected) {
+            await mongoClient.connect();
+            mainClientConnected = true;
+        }
+
+        return mongoClient
+            .db(mongoDBName)
+            .collection('reboot_calm')
+            .findOne({ serverId: serverId });
+    },
+
+    /**
      * Creates the reboot_events indexes: a 2-day TTL (the docs are only interesting while
      * the countdown runs) and the lookup the proxy polls with.
      * @returns {Promise<void>}
