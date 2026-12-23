@@ -702,6 +702,8 @@ module.exports = {
      * @param {object} [opts] holdKill: async () => a reason not to kill yet, or null (a standby
      *                        supervisor that boots or stops a JVM); it can hold the kill for up to
      *                        holdMaxSeconds (default 1200) of kill wait.
+     *                        secondSaveSeconds: send save-all once more this long before the stop
+     *                        (modules/secondSave), inside the same wait. Default 0: one save.
      */
     shutdown: async function (serverID, timeToKill = 30, interval = 3, preSaveWaitSeconds = 90, opts = {}) {
         // Flush the world and let it settle BEFORE the stop. shutdown() force-kills an idling server
@@ -714,7 +716,17 @@ module.exports = {
                 sessionLogger.warn('Pterodactyl', `Pre-stop save-all failed for ${serverID}: ${error.message}`);
             }
             sessionLogger.info('Pterodactyl', `save-all issued for ${serverID}; waiting ${preSaveWaitSeconds}s for world flush before stop`);
-            await new Promise(resolve => setTimeout(resolve, preSaveWaitSeconds * 1000));
+            const wait = (seconds) => new Promise(resolve => setTimeout(resolve, seconds * 1000));
+            const second = opts.secondSaveSeconds > 0 && opts.secondSaveSeconds < preSaveWaitSeconds ? opts.secondSaveSeconds : 0;
+            await wait(preSaveWaitSeconds - second);
+            if (second) {
+                // Not awaited: a save that does not answer cannot hold the stop
+                this.sendCommand(serverID, "save-all").catch(error =>
+                    sessionLogger.warn('Pterodactyl', `Second save-all failed for ${serverID}: ${error.message}`));
+                await wait(second);
+                // The server reads the stop only after this save, so the kill grace starts that much later
+                timeToKill += second;
+            }
         }
 
         const progressBar = new progress(`Shutting down the server [:bar] :percent :etas`, {

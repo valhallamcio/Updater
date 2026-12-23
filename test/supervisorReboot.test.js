@@ -319,10 +319,13 @@ test('warm path: saves at T-90 s, T-30 s and T-5 s, all before warm-reboot now',
     assert.ok(lastSave < at('supervisor warm-reboot now'));
 });
 
-test('warm path: the panel path keeps the one T-90 s save', async () => {
+test('warm path: the panel path gets the T-90 s and the T-15 s save, not those of a warm reboot', async () => {
     sim = supervisor({ mode: 'off' });
     await rs.executeFullServerReboot(SERVER, 'node', SCHEDULED_5MIN);
-    assert.strictEqual(commands.filter(c => c.cmd === 'save-all').length, 1);
+    const end = T0 + 5 * 60000;
+    const saves = commands.filter(c => c.cmd === 'save-all').map(c => Math.round((end - c.at) / 1000));
+    assert.strictEqual(saves.length, 2, `saves at T-${saves.join(', T-')}`);
+    assert.ok(saves[1] >= 14 && saves[1] <= 16, `second save at T-${saves[1]}`);
 });
 
 test('warm path: now waits for a slow extra save to end', async () => {

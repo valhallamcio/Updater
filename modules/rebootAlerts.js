@@ -140,6 +140,12 @@ function buildBossbarTeardown(version, id = BOSSBAR_ID) {
     return [`bossbar remove ${id}`];
 }
 
+/** Hides or shows the bar. A bar that is saved while hidden stays hidden when the world loads again. */
+function buildBossbarVisible(version, visible, id = BOSSBAR_ID) {
+    if (!caps(version).hasBossbar) return [];
+    return [`bossbar set ${id} visible ${visible}`];
+}
+
 // --- humanize ---
 
 function humanize(seconds) {
@@ -249,6 +255,7 @@ module.exports = {
     buildCountdownCommands,
     buildBossbarSetup,
     buildBossbarTeardown,
+    buildBossbarVisible,
     // primitives exported for fine-grained tests/reuse
     titleCmds,
     actionbarCmd,

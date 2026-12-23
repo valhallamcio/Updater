@@ -88,6 +88,8 @@ test('bossbar setup/teardown only exist on 1.13+', () => {
     assert.deepStrictEqual(ra.buildBossbarSetup('1.12.2', 60), []);
     assert.deepStrictEqual(ra.buildBossbarSetup('1.8.9', 60), []);
     assert.deepStrictEqual(ra.buildBossbarTeardown('1.12.2'), []);
+    assert.deepStrictEqual(ra.buildBossbarVisible('1.12.2', false), []);
+    assert.deepStrictEqual(ra.buildBossbarVisible('1.20.1', false), [`bossbar set ${ra.BOSSBAR_ID} visible false`]);
 
     const setup = ra.buildBossbarSetup('1.13.2', 60);
     assert.ok(has(setup, `bossbar add ${ra.BOSSBAR_ID}`));

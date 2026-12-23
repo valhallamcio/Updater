@@ -54,6 +54,7 @@ const manifest = require('../modules/manifest');
 const perInstanceFiles = require('../modules/perInstanceFiles');
 const notices = require('../modules/notices');
 const playerSync = require('../modules/playerSync');
+const secondSave = require('../modules/secondSave');
 const sessionLogger = require('../modules/sessionLogger');
 const {
     active,
@@ -265,7 +266,10 @@ async function freezeAndShutdown(pack, allServerIds, freezeOpts, report, client 
     const freeze = await sync.freezeGroup(allServerIds, { label: pack.tag, report, ...freezeOpts });
     await report(`\n- Shutting down ${allServerIds.length > 1 ? 'all instances' : 'the server'}...`);
     for (const sid of allServerIds) {
-        await client.shutdown(sid, undefined, undefined, undefined, { holdKill: () => supervisorHold(sid, sup) });
+        await client.shutdown(sid, undefined, undefined, undefined, {
+            holdKill: () => supervisorHold(sid, sup),
+            secondSaveSeconds: secondSave.seconds(sid, pack.serverVersion),
+        });
         await dropStandbyImage(sid, report, client);
     }
     return freeze;

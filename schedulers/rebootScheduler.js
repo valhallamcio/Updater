@@ -9,6 +9,7 @@ const supervisorState = require("../modules/supervisorState");
 const quietSlots = require("../modules/quietSlots");
 const skipReboots = require("../modules/skipReboots");
 const calmMoment = require("../modules/calmMoment");
+const secondSave = require("../modules/secondSave");
 const { EmbedBuilder } = require("discord.js");
 const sessionLogger = require("../modules/sessionLogger");
 
@@ -42,6 +43,8 @@ module.exports = {
     managementFallbackLogged: new Set(),
     // serverId -> the pre-stop save the countdown started (preStopSave's promise). ensureServerStopped takes it.
     preStopSaves: new Map(),
+    // serverId -> { startedAt, seconds, sent } of the second save of this reboot (startSecondSave).
+    secondSaves: new Map(),
 
     // Start send timings (startServerWithMonitoring). Wings can drop a start without an API error.
     // A start sent while Wings still holds the stop lock is refused. A start whose container create
@@ -1009,6 +1012,7 @@ module.exports = {
         if (result.outcome === 'cancelled') {
             this.state.cancelRequested.delete(server.serverId);
             this.preStopSaves.delete(server.serverId);
+            this.secondSaves.delete(server.serverId);
             await say('[!] Restart cancelled.', 'green');
             return false;
         }
@@ -1628,6 +1632,8 @@ module.exports = {
             // save-all then idle this long before stop/kill so a slow modded world finishes
             // flushing to disk (a later force-kill can't lose chunks). 0 disables the wait.
             preStopSaveWaitSeconds: a.preStopSaveWaitSeconds != null ? a.preStopSaveWaitSeconds : 90,
+            // One more save-all this long before the stop (modules/secondSave). 0 turns it off.
+            secondSaveSeconds: a.secondSaveSeconds,
             // How long a graceful `stop` gets to bring the server offline before we consider a kill.
             // A clean modded shutdown does its own world save; give it room so kill stays a last resort.
             stopGraceSeconds: a.stopGraceSeconds != null ? a.stopGraceSeconds : 120,
@@ -1729,6 +1735,11 @@ module.exports = {
         const saveWaitMs = (ac.preStopSaveWaitSeconds || 0) * 1000;
         const saveAtSeconds = Math.ceil(saveWaitMs / 1000);
         let saveStarted = false;
+        // The second save. In a window shorter than the flush wait the stop comes later than the
+        // end of the countdown, and awaitPreStopSave starts it.
+        const secondAtSeconds = warnSeconds >= saveAtSeconds ? this.secondSaveSeconds(server, ac) : 0;
+        let second = null;
+        let bossbarHidden = false;
 
         // A supervisor server gets `supervisor warm-reboot` this long before the end, so a
         // reboot-only standby can park before the handover (executeFullServerReboot sets the plan).
@@ -1741,6 +1752,7 @@ module.exports = {
 
         this.state.cancelRequested.delete(server.serverId);
         this.preStopSaves.delete(server.serverId);
+        this.secondSaves.delete(server.serverId);
         // The countdown starts here for every path (batch, staff schedule, player vote), so this
         // is where the proxy's copy of it is written.
         this.recordRebootEvent(server, opts, warnSeconds);
@@ -1762,6 +1774,7 @@ module.exports = {
                 }
                 this.state.cancelRequested.delete(server.serverId);
                 this.preStopSaves.delete(server.serverId);
+                this.secondSaves.delete(server.serverId);
                 return false;
             }
 
@@ -1798,6 +1811,17 @@ module.exports = {
                 if (setup.length) await this.sendAlertCommands(server, setup, gapMs, dryRun);
             }
 
+            if (secondAtSeconds > 0 && !second && secondsLeft <= secondAtSeconds) {
+                bossbarHidden = bossbarUp;
+                second = this.startSecondSave(server, secondAtSeconds,
+                    bossbarUp ? rebootAlerts.buildBossbarVisible(version, false) : []);
+            }
+            // Only once the save-all is sent, so the server runs it with the bar hidden.
+            if (bossbarHidden && second.sent) {
+                bossbarHidden = false;
+                await this.sendAlertCommands(server, rebootAlerts.buildBossbarVisible(version, true), 0, dryRun);
+            }
+
             // Per-second countdown inside the final window — once per distinct second, sent as a
             // tight burst (no inter-command gap) so the send time can't make the countdown drift.
             if (secondsLeft <= FINAL && secondsLeft !== lastCountdownSec) {
@@ -1825,7 +1849,8 @@ module.exports = {
         // Tear down the bossbar BEFORE the stop: /bossbar is a PERSISTENT custom bossbar stored in
         // the world, so if it's still present when the world saves it survives the restart and
         // reappears (stuck) for rejoining players. The stop's own save persists the removal. The
-        // pre-stop save ran before the bar went up (a window of 90 s or more), so a kill keeps none.
+        // pre-stop save ran before the bar went up (a window of 90 s or more) and the second save
+        // with the bar hidden, so a kill keeps none that anyone sees.
         if (bossbarUp) {
             await this.sendAlertCommands(server, rebootAlerts.buildBossbarTeardown(version), gapMs, dryRun);
         }
@@ -1843,7 +1868,7 @@ module.exports = {
      */
     ensureServerStopped: async function (server, opts = {}) {
         const ac = this.getAlertConfig();
-        await this.awaitPreStopSave(server, ac);
+        const secondSaveSeconds = await this.awaitPreStopSave(server, ac);
 
         if (opts.checkFreshUptime && await this.maybeSkipRecentlyRestarted(server)) {
             return 'skipped';
@@ -1857,7 +1882,8 @@ module.exports = {
             return 'restarted';
         }
 
-        return this.stopViaPanel(server, ac);
+        // The server reads the stop only after the second save, so the grace starts that much later
+        return this.stopViaPanel(server, { ...ac, stopGraceSeconds: ac.stopGraceSeconds + secondSaveSeconds });
     },
 
     /**
@@ -2007,8 +2033,34 @@ module.exports = {
         return { done: false, reason: `timed out after ${Math.round(timeoutMs / 1000)}s` };
     },
 
+    /** Seconds before the stop at which the world is saved a second time, 0 = not (modules/secondSave). */
+    secondSaveSeconds: function (server, ac = this.getAlertConfig()) {
+        if (this.warmPlans.get(server.serverId)) return 0; // it has its own late saves (warmPreSave)
+        const version = server.serverVersion || server.minecraftVersion || server.version;
+        const seconds = secondSave.seconds(server.serverId, version, ac);
+        return seconds < (ac.preStopSaveWaitSeconds || 0) ? seconds : 0;
+    },
+
+    /**
+     * Starts the second save and returns its entry in secondSaves; `sent` turns true when the panel
+     * has taken the command. Nobody awaits the save: the countdown keeps its pace, and a save that
+     * does not answer cannot hold the stop. The flush wait goes on counting from the first save.
+     * @param {string[]} [before] Commands that must reach the server before the save-all.
+     */
+    startSecondSave: function (server, seconds, before = []) {
+        const entry = { startedAt: Date.now(), seconds, sent: false };
+        this.secondSaves.set(server.serverId, entry);
+        sessionLogger.info('RebootScheduler', `[${server.name}] Second save-all before the stop`);
+        this.sendAlertCommands(server, before, 0, this.getAlertConfig().dryRun)
+            .then(() => this.preStopSave(server, seconds * 1000))
+            .catch(error => sessionLogger.warn('RebootScheduler', `[${server.name}] second save failed: ${error.message}`))
+            .then(() => { entry.sent = true; });
+        return entry;
+    },
+
     /**
      * The pre-stop save of every reboot path, before any stop, kill or warm reboot.
+     * @returns {Promise<number>} The lead of the second save in seconds, 0 when there was none.
      */
     awaitPreStopSave: async function (server, ac = this.getAlertConfig()) {
         // Hard guarantee for EVERY reboot path (daily batch, scheduled, vote): flush the world and
@@ -2027,13 +2079,25 @@ module.exports = {
                 if (waitMs > 0) {
                     sessionLogger.info('RebootScheduler',
                         `[${server.name}] save-all issued; waiting ${Math.ceil(waitMs / 1000)}s for world flush before stop`);
-                    await functions.sleep(waitMs);
                 } else {
                     sessionLogger.info('RebootScheduler',
                         `[${server.name}] save-all ran ${Math.round((Date.now() - savedAt) / 1000)}s ago in the countdown; flush wait done`);
                 }
+                // No countdown, or one shorter than the flush wait: the second save runs in this wait
+                const seconds = this.secondSaves.has(server.serverId) ? 0 : this.secondSaveSeconds(server, ac);
+                const lastMs = Math.min(waitMs, seconds * 1000);
+                if (waitMs > lastMs) await functions.sleep(waitMs - lastMs);
+                if (seconds > 0) this.startSecondSave(server, seconds);
+                if (lastMs > 0) await functions.sleep(lastMs);
             }
         }
+
+        const second = this.secondSaves.get(server.serverId);
+        this.secondSaves.delete(server.serverId);
+        if (!second) return 0;
+        const gapMs = Math.min(second.seconds, secondSave.MIN_GAP_SECONDS) * 1000 - (Date.now() - second.startedAt);
+        if (gapMs > 0) await functions.sleep(gapMs);
+        return second.seconds;
     },
 
     /**

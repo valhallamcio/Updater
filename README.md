@@ -286,6 +286,11 @@ answers once the world is on disk, so the 90 s flush wait is skipped. A server w
 keeps `save-all` and the wait. An error or a save slower than the wait falls back to the same
 path, with one warning per server per run.
 
+A planned stop (reboot or pack update) of a server newer than 1.12.2 without a `management` entry
+runs `save-all` a second time, 15 s before the stop (`modules/secondSave.js`). The flush wait still
+counts from the first one. `scheduler.rebootScheduler.playerAlerts.secondSaveSeconds` sets the
+lead, 0 turns it off. Like the rest of that block it is read when the updater starts.
+
 ## Schedulers
 
 | Scheduler | Description |

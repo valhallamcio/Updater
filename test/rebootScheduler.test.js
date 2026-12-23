@@ -462,9 +462,10 @@ test('ensureServerStopped: preStopSaveWaitSeconds=0 disables the flush (no extra
  * Regression (2026-10-19): the pre-stop save and its 90 s flush wait ran AFTER the countdown hit 0,
  * so players sat 90 s past the end before the stop. The countdown's own save-all also froze the
  * server a second time (PRI 2026-10-18: 5.5 s, then 3 s). The save now starts 90 s before the end:
- * one save-all, still 90 s before the stop, and the stop goes out when the countdown says 0.
+ * still 90 s before the stop, and the stop goes out when the countdown says 0. The second save-all
+ * 15 s before the end (modules/secondSave) moves neither.
  */
-test('countdown starts the pre-stop save 90 s before its end: one save-all, stop at 0', async () => {
+test('countdown starts the pre-stop save 90 s before its end, stop at 0', async () => {
     reset();
     const log = [];
     const orig = {
@@ -499,7 +500,7 @@ test('countdown starts the pre-stop save 90 s before its end: one save-all, stop
 
     const saves = log.filter(e => e.cmd === 'save-all');
     const stop = log.find(e => e.power === 'stop');
-    assert.strictEqual(saves.length, 1, `one save-all for the whole reboot; got ${saves.length}`);
+    assert.strictEqual(saves.length, 2, `the pre-stop save and the second save; got ${saves.length}`);
     assert.ok(saves[0].t >= 29 && saves[0].t <= 31, `save-all 90 s before the end of the 120 s countdown; sent at ${saves[0].t}s`);
     assert.ok(stop, 'the server is stopped');
     assert.ok(stop.t - saves[0].t >= 90, 'the full flush wait still runs before the stop');
