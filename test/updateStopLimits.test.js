@@ -92,3 +92,21 @@ test('update: the grace follows the config of the reboot scheduler', async (t) =
     rs.runtimeConfig = { playerAlerts: { stopGraceSeconds: 60 } };
     assert.strictEqual(await byUpdate(t, { cpu: 5 }, '1.12.2'), 60);
 });
+
+test('update: a process that never started the scheduler takes the grace from config.json', async (t) => {
+    const config = require('../config/config.json');
+    const saved = config.scheduler;
+    rs.runtimeConfig = null;
+    try {
+        config.scheduler = { rebootScheduler: { playerAlerts: { stopGraceSeconds: 300 } } };
+        assert.strictEqual(await byUpdate(t, { cpu: 5 }, '1.12.2'), 300);
+        assert.strictEqual(await byUpdate(t, { cpu: 5 }, '1.21.1'), 315);
+        for (const scheduler of [{ rebootScheduler: {} }, {}, undefined]) {
+            config.scheduler = scheduler;
+            assert.strictEqual(await byUpdate(t, { cpu: 5 }, '1.12.2'), 120);
+        }
+        assert.strictEqual(rs.runtimeConfig, null, 'the scheduler itself is left alone');
+    } finally {
+        config.scheduler = saved;
+    }
+});

@@ -254,10 +254,20 @@ async function startInstances(allServerIds, skip = []) {
 }
 
 /**
+ * Seconds a server gets for its stop before a kill: playerAlerts.stopGraceSeconds, as in a reboot.
+ * A process that never starts the reboot scheduler (the runner scripts in tickets-valhalla) takes it
+ * from config.json.
+ */
+function stopGraceSeconds() {
+    const runtimeConfig = rebootScheduler.runtimeConfig || (require('../config/config.json').scheduler || {}).rebootScheduler;
+    return rebootScheduler.getAlertConfig.call({ runtimeConfig }).stopGraceSeconds;
+}
+
+/**
  * Pauses player moves of the tag's sync group, then stops every instance. The freeze comes
  * first, so no move can start toward an instance that is about to stop. A tag with no synced
- * group only stops, as before (see modules/playerSync). The limits of the stop are those of a
- * reboot (rebootScheduler.getAlertConfig).
+ * group only stops, as before (see modules/playerSync). The stop gets the time of a reboot
+ * (stopGraceSeconds).
  * @param {Object} freezeOpts { reason, restore } for playerSync.freezeGroup.
  * @param {function} report Appends a line to the progress message. Never throws.
  * @param {Object} client Panel client, injectable for tests.
@@ -267,9 +277,9 @@ async function startInstances(allServerIds, skip = []) {
 async function freezeAndShutdown(pack, allServerIds, freezeOpts, report, client = pterodactyl, sync = playerSync, sup = supervisorState) {
     const freeze = await sync.freezeGroup(allServerIds, { label: pack.tag, report, ...freezeOpts });
     await report(`\n- Shutting down ${allServerIds.length > 1 ? 'all instances' : 'the server'}...`);
-    const limits = rebootScheduler.getAlertConfig();
+    const grace = stopGraceSeconds();
     for (const sid of allServerIds) {
-        await client.shutdown(sid, limits.stopGraceSeconds, undefined, undefined, {
+        await client.shutdown(sid, grace, undefined, undefined, {
             holdKill: () => supervisorHold(sid, sup),
             secondSaveSeconds: secondSave.seconds(sid, pack.serverVersion),
         });
