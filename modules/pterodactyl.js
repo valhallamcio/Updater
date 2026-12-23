@@ -704,6 +704,9 @@ module.exports = {
      *                        holdMaxSeconds (default 1200) of kill wait.
      *                        secondSaveSeconds: send save-all once more this long before the stop
      *                        (modules/secondSave), inside the same wait. Default 0: one save.
+     *                        idleCpuPercent: after timeToKill, a CPU below this means idle and gets
+     *                        the kill. Default 10. killMaxWaitSeconds: a server that is still busy
+     *                        gets it this long after timeToKill. Default 600.
      */
     shutdown: async function (serverID, timeToKill = 30, interval = 3, preSaveWaitSeconds = 90, opts = {}) {
         // Flush the world and let it settle BEFORE the stop. shutdown() force-kills an idling server
@@ -740,7 +743,9 @@ module.exports = {
 
         let iterator = 0;
         let killWaitSeconds = 0; // time spent waiting in the kill phase (iterator freezes at timeToKill)
-        const killHardCapSeconds = 600; // never wait more than 10 min before a last-resort kill
+        // never wait longer than this before a last-resort kill
+        const killHardCapSeconds = opts.killMaxWaitSeconds != null ? opts.killMaxWaitSeconds : 600;
+        const idleCpuPercent = opts.idleCpuPercent != null ? opts.idleCpuPercent : 10;
         await this.sendPowerAction(serverID, "stop");
 
         return new Promise((resolve, reject) => {
@@ -769,7 +774,7 @@ module.exports = {
                         // hung), never mid-write. getStatus() returns state 'unknown' + cpu 0 on an API
                         // error, so guard on a known state; a hard cap stops an API outage hanging the
                         // update (or a server wedged at high CPU) forever.
-                        const idle = state !== 'unknown' && cpu < 10;
+                        const idle = state !== 'unknown' && cpu < idleCpuPercent;
                         const capped = killWaitSeconds >= killHardCapSeconds;
                         let held = null;
                         if ((idle || capped) && opts.holdKill && killWaitSeconds < (opts.holdMaxSeconds || 1200)) {
