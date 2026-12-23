@@ -53,7 +53,8 @@ async function main() {
     const cfg = skipReboots.config(raw);
     const ctx = skipReboots.context(cfg, args.pictures ? { pictureFile: args.pictures } : {});
     console.log(`Skip rule: ${cfg.enabled ? (cfg.dryRun ? 'on as a dry run, every server reboots' : 'on') : 'off, every server reboots'}. With it on:`);
-    for (const verdict of await skipReboots.decide(servers, cfg, ctx, { all: true })) {
+    const verdicts = await skipReboots.decide(servers, cfg, ctx, { all: true });
+    for (const verdict of verdicts) {
         const uptime = await rebootScheduler.getConfirmedUptimeHours(verdict.serverId);
         console.log(skipReboots.format(verdict));
         if (uptime !== null && uptime < MIN_UPTIME_HOURS) {
@@ -61,9 +62,10 @@ async function main() {
         }
         if (verdict.limit > 1) {
             verdict.checks.forEach(c => console.log(`    ${c.ok ? 'ok ' : 'NO '} ${c.name}: ${c.text}`));
-            if (verdict.other.length) console.log(`    not looked at: ${verdict.other.join(', ')}`);
+            console.log(`    not looked at: ${verdict.leftOut.join(', ') || 'nothing'}`);
         }
     }
+    console.log(skipReboots.summary(verdicts.filter(v => v.limit > 1)));
 }
 
 main().then(() => process.exit(0), error => {

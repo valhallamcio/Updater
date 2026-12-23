@@ -95,6 +95,13 @@ module.exports = {
     skipPictureMs: 300000,
     skipPictureBusy: false,
 
+    // A daily run longer than this counts as stuck and is reset (mainLoop).
+    runLimitMs: 2 * 60 * 60 * 1000,
+    // serverId -> latest stop of the running daily batch (planCalmWaits). The calm waits end there.
+    calmLatest: new Map(),
+    // Kept free before the reset: mainLoop looks every 5 min, and a boot can take longer than planned.
+    calmReserveMs: 5 * 60 * 1000,
+
     // Enhanced state tracking with thread-safe operations
     state: {
         isRebootInProgress: false,
@@ -243,8 +250,7 @@ module.exports = {
             // Unstick reboot if it's been running for over 2 hours
             if (this.state.isRebootInProgress && this.state.rebootStartTime) {
                 const elapsed = Date.now() - this.state.rebootStartTime;
-                const maxDuration = 2 * 60 * 60 * 1000; // 2 hours
-                if (elapsed > maxDuration) {
+                if (elapsed > this.runLimitMs) {
                     sessionLogger.warn('RebootScheduler', `Reboot has been stuck for ${Math.round(elapsed / 60000)} minutes. Force-resetting state.`);
                     this.state.isRebootInProgress = false;
                     this.state.activeReboots.clear();
@@ -620,6 +626,8 @@ module.exports = {
         // Apply uptime filtering - only reboot servers with >6 hours uptime
         const uptimeFilterResult = await this.filterServersByUptime(initialEligibleServers, 6);
         const finalEligibleServers = await this.withoutSkippedReboots(uptimeFilterResult.eligible);
+        // The run limit is for the reboots; the checks of the skip rule do not use it up
+        if (this.skipConfig().enabled) this.state.rebootStartTime = Date.now();
         
         sessionLogger.info('RebootScheduler', `Final servers for reboot after uptime filtering: ${finalEligibleServers.map(s => s.tag).join(', ')}`);
         
@@ -686,7 +694,11 @@ module.exports = {
         this.state.completedServers.clear();
         this.state.apiCallCount = 0;
 
-        await this.runRebootBatches(this.state.rebootQueue, config);
+        try {
+            await this.runRebootBatches(this.state.rebootQueue, config);
+        } finally {
+            this.calmLatest = new Map();
+        }
 
         sessionLogger.info('RebootScheduler',
             `Reboot queue processing completed. API calls made: ${this.state.apiCallCount}`);
@@ -736,6 +748,7 @@ module.exports = {
         );
         
         const totalBatches = Math.ceil(queue.length / batchSize);
+        if (!followerOpts.quiet) this.planCalmWaits(queue, followers, batchSize, config);
         
         for (let batchIndex = 0; batchIndex < totalBatches; batchIndex++) {
             const batchStart = batchIndex * batchSize;
@@ -897,7 +910,8 @@ module.exports = {
             sessionLogger.error('RebootScheduler', `Skip rule failed (${error.message}); every server reboots`);
             return servers;
         }
-        verdicts.forEach(v => sessionLogger.info('RebootScheduler', `${cfg.dryRun ? '(dry run) ' : ''}${skipReboots.format(v)}`));
+        [...verdicts.map(skipReboots.format), skipReboots.summary(verdicts)]
+            .forEach(line => sessionLogger.info('RebootScheduler', `${cfg.dryRun ? '(dry run) ' : ''}${line}`));
         const skipped = verdicts.filter(v => v.skip);
         if (cfg.dryRun || !skipped.length) return servers;
         this.state.todayStats.skippedByRule = [
@@ -933,13 +947,48 @@ module.exports = {
     },
 
     /**
+     * Works out how long the servers of this daily run may wait for a calm moment, all together:
+     * the run must end before mainLoop resets it, or the servers at its end do not reboot.
+     */
+    planCalmWaits: function (queue, followers, batchSize, config = this.defaultConfig) {
+        const cfg = this.calmConfig();
+        if (!cfg.enabled) return;
+        this.calmLatest = calmMoment.latestStops({
+            queue: queue.map(s => s.serverId),
+            followers: new Map([...followers].map(([id, rest]) => [id, rest.map(s => s.serverId)])),
+            batchSize,
+            endsAt: (this.state.rebootStartTime || Date.now()) + this.runLimitMs - this.calmReserveMs,
+            countdownMs: this.getAlertConfig().defaultWarnWindowMinutes * 60000,
+            rebootMs: cfg.rebootMinutes * 60000,
+            staggerMs: this.syncStaggerMs(),
+            batchGapMs: config.nodeRebootDelay || 30000,
+        });
+    },
+
+    /** How long a countdown that ends at `at` may wait for a calm moment: 0 when the run has no time left. */
+    calmWindowMs: function (server, at) {
+        const latest = this.calmLatest.get(server.serverId);
+        const left = latest === undefined ? Infinity : latest - at;
+        return Math.max(0, Math.min(this.calmConfig().windowMs, left));
+    },
+
+    /**
      * After the countdown, right before the stop: waits until no player is busy (modules/calmMoment).
      * Returns false when staff cancelled the reboot meanwhile, else true. The countdown's save stays
      * the one the flush wait counts from, so a calm moment is not waited away.
      */
     awaitCalmMoment: async function (server, opts = {}, io = {}) {
         if (!this.calmApplies(server, opts)) return true;
-        const cfg = this.calmConfig();
+        const now = Date.now();
+        const open = this.rebootEventState.get(server.serverId);
+        // Not past the calmUntil of the countdown doc: a cancel finds the doc by it
+        const untilDoc = open && open.calmUntil ? open.calmUntil - now : Infinity;
+        const cfg = { ...this.calmConfig(), windowMs: Math.min(this.calmWindowMs(server, now), untilDoc) };
+        if (cfg.windowMs <= 0) {
+            sessionLogger.info('RebootScheduler', `[${server.name}] No calm wait: the daily run has no time left for it`);
+            return true;
+        }
+        const minutes = Math.ceil(cfg.windowMs / 60000);
         const ver = server.serverVersion || server.minecraftVersion || server.version;
         const say = async (text, color) => {
             if (!rebootAlerts.caps(ver).known) return;
@@ -952,8 +1001,8 @@ module.exports = {
             cancelled: () => this.state.cancelRequested.has(server.serverId),
             onWait: (status) => {
                 sessionLogger.info('RebootScheduler',
-                    `[${server.name}] Waiting for a calm moment, at most ${cfg.windowMs / 60000} min: ${calmMoment.describe(status)}`);
-                say(`[!] The restart waits for a calm moment, at most ${cfg.windowMs / 60000} min. Land, step off and close your screens.`, 'yellow');
+                    `[${server.name}] Waiting for a calm moment, at most ${minutes} min: ${calmMoment.describe(status)}`);
+                say(`[!] The restart waits for a calm moment, at most ${minutes} min. Land, step off and close your screens.`, 'yellow');
             },
             ...io,
         });
@@ -1518,7 +1567,8 @@ module.exports = {
         if (opts.reason) doc.reason = opts.reason;
         if (opts.noStart) doc.noStart = true;
         // Bifrost watches the players from here until calmUntil (modules/calmMoment)
-        if (this.calmApplies(server, opts)) doc.calmUntil = new Date(doc.fireAt.getTime() + this.calmConfig().windowMs);
+        const calmMs = this.calmApplies(server, opts) ? this.calmWindowMs(server, doc.fireAt.getTime()) : 0;
+        if (calmMs > 0) doc.calmUntil = new Date(doc.fireAt.getTime() + calmMs);
 
         let id = Promise.resolve(null);
         try {
@@ -1529,7 +1579,7 @@ module.exports = {
         } catch (error) {
             sessionLogger.warn('RebootScheduler', `[${server.name}] reboot_events insert failed: ${error.message}`);
         }
-        this.rebootEventState.set(server.serverId, { startedAt: startedAt.getTime(), id: id });
+        this.rebootEventState.set(server.serverId, { startedAt: startedAt.getTime(), id: id, calmUntil: doc.calmUntil || null });
     },
 
     /**

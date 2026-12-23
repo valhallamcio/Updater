@@ -489,12 +489,14 @@ module.exports = {
             mainClientConnected = true;
         }
 
+        // Open: the countdown still runs, or it is over and the stop waits for a calm moment
+        const now = new Date();
         return mongoClient
             .db(mongoDBName)
             .collection('reboot_events')
             .updateMany(
-                { serverId: serverId, cancelledAt: null, fireAt: { $gt: new Date() } },
-                { $set: { cancelledAt: new Date() } }
+                { serverId: serverId, cancelledAt: null, $or: [{ fireAt: { $gt: now } }, { calmUntil: { $gt: now }, completedAt: null }] },
+                { $set: { cancelledAt: now } }
             );
     },
 
