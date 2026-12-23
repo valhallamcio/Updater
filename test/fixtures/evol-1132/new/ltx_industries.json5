@@ -1,0 +1,114 @@
+{
+  id: "3D06D5642A622493",
+  group: "4780068BA76609B8",
+  order_index: 9,
+  icon: {
+    id: "ltxi:infinite_energy_cell_array",
+    count: 1,
+  },
+  filename: "ltx_industries",
+  default_quest_shape: "",
+  default_hide_dependency_lines: false,
+  default_min_width: 250,
+  autofocus_id: "359C9BCF250CA832",
+  quests: [
+    {
+      icon: {
+        id: "ltxi:wonderland_head",
+        count: 1,
+        components: {
+          "ltxi:upgrades": {
+            "ltxi:armor_passive_shield": 1,
+            "ltxi:armor_defense": 1,
+            "ltxi:default/wonderland_head": 1,
+          },
+          "limacore:energy": 125000,
+        },
+      },
+      x: 18.0,
+      y: 2.0,
+      shape: "diamond",
+      hide_dependency_lines: false,
+      dependencies: [
+        "5B01DB41B229C43D",
+      ],
+      size: 1.0,
+      optional: true,
+      id: "1BD6D491EEC018D0",
+      tasks: [
+        {
+          id: "045A2B70E5239C3C",
+          type: "item",
+          item: {
+            id: "ltxi:wonderland_head",
+            count: 1,
+            components: {
+              "ltxi:upgrades": {
+                "ltxi:armor_passive_shield": 1,
+                "ltxi:armor_defense": 1,
+                "ltxi:default/wonderland_head": 1,
+              },
+              "limacore:energy": 125000,
+            },
+          },
+        },
+        {
+          id: "10B12A8342EC5959",
+          type: "item",
+          item: {
+            id: "ltxi:wonderland_body",
+            count: 1,
+            components: {
+              "ltxi:upgrades": {
+                "ltxi:armor_passive_shield": 1,
+                "ltxi:armor_defense": 1,
+                "ltxi:default/wonderland_body": 1,
+              },
+              "limacore:energy": 125000,
+            },
+          },
+        },
+        {
+          id: "5F2083CB84D28115",
+          type: "item",
+          item: {
+            id: "ltxi:wonderland_legs",
+            count: 1,
+            components: {
+              "ltxi:upgrades": {
+                "ltxi:armor_passive_shield": 1,
+                "ltxi:armor_defense": 1,
+                "ltxi:default/wonderland_legs": 1,
+              },
+              "limacore:energy": 125000,
+            },
+          },
+        },
+        {
+          id: "3CC4975AF5FC54DD",
+          type: "item",
+          item: {
+            id: "ltxi:wonderland_feet",
+            count: 1,
+            components: {
+              "ltxi:upgrades": {
+                "ltxi:default/wonderland_feet": 1,
+                "ltxi:armor_defense": 1,
+                "ltxi:armor_passive_shield": 1,
+              },
+              "limacore:energy": 125000,
+            },
+          },
+        },
+      ],
+      rewards: [
+        {
+          id: "5B672DAEE655CFCB",
+          type: "currency",
+          team_reward: false,
+          amount: 15,
+        },
+      ],
+    },
+  ],
+}

@@ -12,6 +12,10 @@
  * node-diff3 does the region split. Lines are compared without their line ending and
  * trailing whitespace, so a CRLF checkout or a stray space is not an edit. The output
  * takes each line from the side the region came from.
+ *
+ * JSON, JSON5 and SNBT get two checks on top (structuredText). A mod that saves such a file
+ * may write its keys in another order, which is no edit either. And lines that merge cleanly
+ * can still give a broken file, for example with a key twice, so that counts as a conflict.
  */
 
 const fs = require('fs');
@@ -19,6 +23,7 @@ const path = require('path');
 const {
     diff3MergeRegions
 } = require('node-diff3');
+const structuredText = require('./structuredText');
 
 // Config and script formats that packs ship and that we edit by hand
 const TEXT_EXTENSIONS = new Set([
@@ -120,16 +125,24 @@ function mergeText(live, old, next) {
  * @param {Buffer} old The file in the pack version the server runs.
  * @param {Buffer} next The file in the new pack version.
  * @param {string} relPath Path inside the pack, used for the extension check.
- * @returns {{status: string, content?: Buffer}} The mergeText statuses, plus
+ * @returns {{status: string, content?: Buffer, reason?: string}} The mergeText statuses, plus
  *   binary - live differs from old but the file is not mergeable text, so take the new file.
+ *   reason says why a structured file is unedited or in conflict against the line result.
  */
 function mergeBuffers(live, old, next, relPath) {
     if (live.equals(old)) return { status: 'unedited' };
     if (live.equals(next)) return { status: 'same' };
     if (!isTextPath(relPath) || ![live, old, next].every(isTextBuffer)) return { status: 'binary' };
 
-    const result = mergeText(live.toString('utf8'), old.toString('utf8'), next.toString('utf8'));
-    if (result.status !== 'merged') return { status: result.status };
+    const [liveText, oldText, nextText] = [live, old, next].map(buffer => buffer.toString('utf8'));
+    const result = mergeText(liveText, oldText, nextText);
+    if (result.status === 'unedited' || result.status === 'same') return { status: result.status };
+    if (structuredText.sameData(liveText, oldText, relPath)) {
+        return { status: 'unedited', reason: 'same data as the old pack file, other key order or layout' };
+    }
+    if (result.status === 'conflict') return { status: 'conflict' };
+    const problem = structuredText.findProblem(result.text, nextText, relPath);
+    if (problem) return { status: 'conflict', reason: `the merged file is invalid: ${problem}` };
     return {
         status: 'merged',
         content: Buffer.from(result.text, 'utf8')

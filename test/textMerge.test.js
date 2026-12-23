@@ -8,6 +8,10 @@
  *   and new files are CRLF, ours is LF. expected/ is the file staff built by hand that day.
  * - tiered_tags.js: we and the pack rewrote the same handler (the pack adopted our fix).
  * - hyrule_terrors.json5: ours differs from the old pack file only by CRLF.
+ *
+ * The second fixture is one quest of the FTB Evolution 2 1.13.1 -> 1.13.2 update (2026-12-23).
+ * FTB Quests had saved ltx_industries.json5 with the upgrade keys in another order on each
+ * instance, and the pack's own change is a new key order too. Nobody edited the file.
  */
 
 const { test } = require('node:test');
@@ -18,6 +22,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const textMerge = require('../modules/textMerge');
+const structuredText = require('../modules/structuredText');
 const merger = require('../modules/merger');
 const comparator = require('../modules/comparator');
 
@@ -25,6 +30,11 @@ const FIXTURE = path.join(__dirname, 'fixtures', 'shadowfall-114');
 const fixture = (side, name) => fs.readFileSync(path.join(FIXTURE, side, name));
 const sides = (name) => ['live', 'old', 'new'].map(side => fixture(side, name));
 const lf = (text) => String(text).replace(/\r\n/g, '\n');
+
+const QUESTS = 'config/ftbquests/quests/chapters/ltx_industries.json5';
+const quests = (side) => fs.readFileSync(path.join(__dirname, 'fixtures', 'evol-1132', side, 'ltx_industries.json5'));
+// The same live file with one real edit, so it no longer equals the old pack file
+const editedQuests = () => Buffer.from(quests('live-505d921b').toString().replace('shape: "diamond"', 'shape: "circle"'));
 
 let tmpRoot = null;
 const scratch = () => {
@@ -100,6 +110,70 @@ test('binary, unknown and broken-UTF-8 files are never text-merged', () => {
     assert.strictEqual(textMerge.mergeBuffers(Buffer.from([0x61, 0xff, 0x0a]), b, c, 'x.lang').status, 'binary');
     const big = Buffer.alloc(textMerge.MAX_TEXT_BYTES + 1, 'a');
     assert.strictEqual(textMerge.mergeBuffers(big, b, c, 'x.txt').status, 'binary');
+});
+
+test('ltx_industries.json5: another key order on the server is no edit, the new file wins', () => {
+    const [live, old, next] = ['live-505d921b', 'old', 'new'].map(side => quests(side).toString());
+    const byLine = textMerge.mergeText(live, old, next);
+    assert.strictEqual(byLine.status, 'merged', 'the lines alone merge');
+    assert.match(structuredText.findProblem(byLine.text, next, QUESTS), /^duplicate key "ltxi:default\/wonderland_head" on line \d+$/);
+
+    for (const side of ['live-505d921b', 'live-e2f5e517']) {
+        const result = textMerge.mergeBuffers(quests(side), quests('old'), quests('new'), QUESTS);
+        assert.strictEqual(result.status, 'unedited', side);
+        assert.strictEqual(result.content, undefined);
+    }
+});
+
+test('a merge that doubles a key is a conflict', () => {
+    const result = textMerge.mergeBuffers(editedQuests(), quests('old'), quests('new'), QUESTS);
+    assert.strictEqual(result.status, 'conflict');
+    assert.match(result.reason, /duplicate key "ltxi:default\/wonderland_head"/);
+    assert.strictEqual(result.content, undefined);
+});
+
+test('a real edit in a structured file still merges', () => {
+    const old = '{\n  a: 1,\n  b: {\n    x: 1,\n    y: 2,\n  },\n  c: 3,\n}\n';
+    const result = textMerge.mergeBuffers(
+        Buffer.from(old.replace('a: 1', 'a: 9')), Buffer.from(old), Buffer.from(old.replace('c: 3', 'c: 4')), 'config/a.json5');
+    assert.strictEqual(result.status, 'merged');
+    assert.strictEqual(result.content.toString(), old.replace('a: 1', 'a: 9').replace('c: 3', 'c: 4'));
+});
+
+test('structuredText.findProblem asks no more of a merged file than of the pack file', () => {
+    const trailing = '{\n  "a": 1,\n  "b": 2,\n}\n';
+    assert.match(structuredText.findProblem(trailing, '{"a": 1}', 'x.json'), /trailing comma on line 4/);
+    assert.strictEqual(structuredText.findProblem(trailing, '{"a": 1,}', 'x.json'), null);
+
+    const doubled = '{\n\tfly: true\n\tfly: true\n\tpower: 1\n}\n';
+    const merge = (next) => textMerge.mergeBuffers(
+        Buffer.from(doubled.replace('power: 1', 'power: 5')), Buffer.from(doubled), Buffer.from(next), 'ranks.snbt');
+    assert.strictEqual(merge(`\n${doubled}`).status, 'merged', 'the pack ships the doubled key itself, our edit stays');
+});
+
+test('structuredText.sameData ignores order, layout and comments, never values or list order', () => {
+    const same = structuredText.sameData;
+    assert.ok(same('{"a": 1, "b": [1, 2]}', '{ "b": [1, 2],\r\n "a": 1 }', 'x.json'));
+    assert.ok(same("{a: 'x', /* note */ b: +.5}", '{"b": +.5, "a": "x",} // end', 'x.json5'));
+    assert.ok(same('{\n\ta: 1b\n\tids: [I; 1, 2]\n\t"b c": "x"\n}', '{ "b c": "x", ids: [I;1,2], a: 1b }', 'x.snbt'));
+    assert.ok(!same('{"a": 1}', '{"a": "1"}', 'x.json'));
+    assert.ok(!same('{"a": 1}', '{"a": 1, "b": 2}', 'x.json'));
+    assert.ok(!same('{"a": [1, 2]}', '{"a": [2, 1]}', 'x.json'));
+    assert.ok(!same('{a: 1, a: 1}', '{a: 1, a: 1}', 'x.json5'), 'a doubled key is not comparable');
+    assert.ok(!same('a = 1', 'a = 1', 'x.toml'), 'other formats are left to the line compare');
+});
+
+test('structuredText.findProblem names the fault and its line', () => {
+    const problem = (text, rel) => structuredText.findProblem(text, '{}', rel);
+    assert.strictEqual(problem('{"a": {"k": 1}, "b": {"k": 1}}', 'x.json'), null, 'the same key in two objects is fine');
+    assert.match(problem('{"a": 1,\n"\\u0061": 2}', 'x.json'), /duplicate key "a" on line 2/);
+    assert.match(problem('{\n\ta: 1L\n\t"a": 2L\n}', 'x.snbt'), /duplicate key "a" on line 3/);
+    assert.match(problem('{a: 1\nb: 2}', 'x.json5'), /expected "," or "}" on line 2/);
+    assert.match(problem('{a: "x', 'x.snbt'), /unterminated string on line 1/);
+    assert.match(problem('{a: [1, 2}', 'x.snbt'), /on line 1/);
+    assert.match(problem('{a: 1}}', 'x.json5'), /text after the end/);
+    assert.match(problem('{"a": 1', 'x.json'), /on line 1/);
+    assert.strictEqual(problem('a = = 1', 'x.toml'), null);
 });
 
 test('merger.merge merges, flags conflicts and writes the results into the tree', async () => {

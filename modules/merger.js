@@ -36,7 +36,7 @@ const packRelative = (path) => String(path).replace(/^\.?\/+/, '');
  * @returns {Buffer|null} Content to write over the pack's new file, or null to keep that.
  */
 function recordOutcome(report, rel, outcome, live) {
-    sessionLogger.info('Merger', `Three-way ${rel}: ${outcome.status}`);
+    sessionLogger.info('Merger', `Three-way ${rel}: ${outcome.status}${outcome.reason ? ` (${outcome.reason})` : ''}`);
     switch (outcome.status) {
         case 'merged':
             report.merged.push(rel);
