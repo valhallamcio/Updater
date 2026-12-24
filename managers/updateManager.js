@@ -55,7 +55,6 @@ const perInstanceFiles = require('../modules/perInstanceFiles');
 const notices = require('../modules/notices');
 const playerSync = require('../modules/playerSync');
 const secondSave = require('../modules/secondSave');
-const rebootScheduler = require('../schedulers/rebootScheduler');
 const sessionLogger = require('../modules/sessionLogger');
 const {
     active,
@@ -253,21 +252,24 @@ async function startInstances(allServerIds, skip = []) {
     return notStarted;
 }
 
+const UPDATE_STOP_GRACE_SECONDS = 90;
+
 /**
- * Seconds a server gets for its stop before a kill: playerAlerts.stopGraceSeconds, as in a reboot.
- * A process that never starts the reboot scheduler (the runner scripts in tickets-valhalla) takes it
- * from config.json.
+ * Seconds an instance gets for its stop in an update or restore before it is killed once idle.
+ * config.json, scheduler.rebootScheduler.playerAlerts: updateStopGraceSecondsByServer
+ * { serverId: seconds } for single servers, else updateStopGraceSeconds, else 90. A value that is no
+ * positive number counts as not set. Reboots and stop-only jobs have their own, stopGraceSeconds.
  */
-function stopGraceSeconds() {
-    const runtimeConfig = rebootScheduler.runtimeConfig || (require('../config/config.json').scheduler || {}).rebootScheduler;
-    return rebootScheduler.getAlertConfig.call({ runtimeConfig }).stopGraceSeconds;
+function updateStopGraceSeconds(serverId) {
+    const alerts = require('../config/config.json').scheduler?.rebootScheduler?.playerAlerts || {};
+    const own = alerts.updateStopGraceSecondsByServer?.[serverId];
+    return [own, alerts.updateStopGraceSeconds].find(value => typeof value === 'number' && value > 0) ?? UPDATE_STOP_GRACE_SECONDS;
 }
 
 /**
  * Pauses player moves of the tag's sync group, then stops every instance. The freeze comes
  * first, so no move can start toward an instance that is about to stop. A tag with no synced
- * group only stops, as before (see modules/playerSync). The stop gets the time of a reboot
- * (stopGraceSeconds).
+ * group only stops, as before (see modules/playerSync).
  * @param {Object} freezeOpts { reason, restore } for playerSync.freezeGroup.
  * @param {function} report Appends a line to the progress message. Never throws.
  * @param {Object} client Panel client, injectable for tests.
@@ -277,8 +279,9 @@ function stopGraceSeconds() {
 async function freezeAndShutdown(pack, allServerIds, freezeOpts, report, client = pterodactyl, sync = playerSync, sup = supervisorState) {
     const freeze = await sync.freezeGroup(allServerIds, { label: pack.tag, report, ...freezeOpts });
     await report(`\n- Shutting down ${allServerIds.length > 1 ? 'all instances' : 'the server'}...`);
-    const grace = stopGraceSeconds();
     for (const sid of allServerIds) {
+        const grace = updateStopGraceSeconds(sid);
+        sessionLogger.info('UpdateManager', `[${pack.tag}] Stopping ${sid}, stop grace ${grace}s`);
         await client.shutdown(sid, grace, undefined, undefined, {
             holdKill: () => supervisorHold(sid, sup),
             secondSaveSeconds: secondSave.seconds(sid, pack.serverVersion),

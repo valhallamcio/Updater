@@ -1,23 +1,35 @@
 /*
- * Unit tests for the stop of an update or restore (updateManager.freezeAndShutdown): a server gets
- * the same time before a kill as in a reboot. Both stops run for real against one fake panel with a
- * fake clock.
+ * Unit tests for the time a server gets for its stop before a kill: updates and restores have their
+ * own (updateManager, updateStopGraceSeconds), a reboot keeps stopGraceSeconds. All stops run for
+ * real against one fake panel with a fake clock.
  * Run: npm test   (node --test test/)
  */
 
 const { test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
+const fs = require('fs');
+const config = require('../config/config.json');
 const pterodactyl = require('../modules/pterodactyl');
 const functions = require('../modules/functions');
 const sessionLogger = require('../modules/sessionLogger');
+const playerSync = require('../modules/playerSync');
+const unpacker = require('../modules/unpacker');
 const rs = require('../schedulers/rebootScheduler');
-const { freezeAndShutdown } = require('../managers/updateManager')._internals;
+const updateManager = require('../managers/updateManager');
+const { freezeAndShutdown } = updateManager._internals;
 
 const SID = 'aaaa0001';
 
 let clock;
 let savedConfig;
+let savedScheduler;
 let panel;
+
+/** The playerAlerts of config.json, which the running reboot scheduler has too. */
+function alerts(playerAlerts) {
+    config.scheduler = { rebootScheduler: { playerAlerts } };
+    rs.runtimeConfig = config.scheduler.rebootScheduler;
+}
 
 /** cpu: load while it stops. offlineAfter: seconds from the stop until the server is down by itself. */
 const fakePanel = ({ cpu = 5, offlineAfter = Infinity } = {}) => ({ cpu, offlineAfter, stopAt: null, killAt: null });
@@ -25,7 +37,7 @@ const fakePanel = ({ cpu = 5, offlineAfter = Infinity } = {}) => ({ cpu, offline
 beforeEach((t) => {
     clock = 1e12;
     savedConfig = rs.runtimeConfig;
-    rs.runtimeConfig = {};
+    savedScheduler = config.scheduler;
     t.mock.method(Date, 'now', () => clock);
     t.mock.method(functions, 'sleep', async (ms) => { await new Promise(r => setImmediate(r)); clock += ms; });
     for (const level of ['info', 'warn', 'error']) t.mock.method(sessionLogger, level, () => {});
@@ -41,6 +53,7 @@ beforeEach((t) => {
 afterEach((t) => {
     t.mock.restoreAll();
     rs.runtimeConfig = savedConfig;
+    config.scheduler = savedScheduler;
     rs.preStopSaves.clear();
     rs.secondSaves.clear();
 });
@@ -48,19 +61,19 @@ afterEach((t) => {
 /** Seconds from the stop to the kill, or null when the server went down by itself. */
 const killedAfter = () => (panel.killAt === null ? null : (panel.killAt - panel.stopAt) / 1000);
 
+/** One stop of a reboot or a stop-only job. */
 async function byReboot(server, serverVersion) {
     panel = fakePanel(server);
     await rs.ensureServerStopped({ serverId: SID, name: 'One', serverVersion });
     return killedAfter();
 }
 
-async function byUpdate(t, server, serverVersion) {
-    panel = fakePanel(server);
+/** Runs work (an update or restore) on the fake timers until it ends. */
+async function onTimers(t, work) {
     t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
     try {
         let done = false;
-        const ended = freezeAndShutdown({ tag: 'one', serverVersion }, [SID], { reason: 'x' }, async () => {}, pterodactyl, { freezeGroup: async () => ({}) })
-            .finally(() => { done = true; });
+        const ended = work().finally(() => { done = true; });
         for (let second = 0; ; second++) {
             await new Promise(r => setImmediate(r));
             if (done) break;
@@ -68,45 +81,88 @@ async function byUpdate(t, server, serverVersion) {
             clock += 1000;
             t.mock.timers.tick(1000);
         }
-        await ended;
-        return killedAfter();
+        return await ended;
     } finally {
         t.mock.timers.reset();
     }
 }
 
-test('update: a server that waits idle for 100 s in its stop is not killed', async (t) => {
-    for (const version of ['1.12.2', '1.21.1']) assert.strictEqual(await byUpdate(t, { cpu: 0, offlineAfter: 100 }, version), null, version);
-});
+/** The stop every update command uses. */
+async function byUpdate(t, server, serverVersion, serverId = SID) {
+    panel = fakePanel(server);
+    await onTimers(t, () => freezeAndShutdown({ tag: 'one', serverVersion }, [serverId], { reason: 'x' }, async () => {}, pterodactyl, { freezeGroup: async () => ({}) }));
+    return killedAfter();
+}
 
-test('update: an idle server that hangs is killed as late as in a reboot', async (t) => {
-    // 1.21.1 gets the second save and with it 15 s more
-    for (const [version, want] of [['1.12.2', 120], ['1.21.1', 135]]) {
-        assert.strictEqual(await byUpdate(t, { cpu: 5 }, version), want, version);
-        const reboot = await byReboot({ cpu: 5 }, version);
-        assert.ok(Math.abs(reboot - want) <= 5, `${version}: reboot ${reboot} s`);
+/** The whole restore(). Its backup is gone after the stop, so it ends there. */
+async function byRestore(t, server, serverVersion) {
+    panel = fakePanel(server);
+    const exists = fs.existsSync;
+    const mocks = [
+        t.mock.method(fs, 'existsSync', (path) => (String(path).startsWith('./vault/updgrace/') ? panel.stopAt === null : exists(path))),
+        t.mock.method(unpacker, 'verify', async () => true),
+        t.mock.method(playerSync, 'freezeGroup', async () => ({})),
+        t.mock.method(playerSync, 'reseedAndRelease', async () => {}),
+    ];
+    const pack = { tag: 'updgrace', name: 'One', modpackVersion: '2', serverId: SID, serverVersion };
+    await onTimers(t, () => updateManager.restore(pack, 'updgrace_1_2026.tar.gz', { edit: async () => {} }));
+    assert.strictEqual(playerSync.reseedAndRelease.mock.callCount(), 1);
+    mocks.forEach(m => m.mock.restore());
+    return killedAfter();
+}
+
+const HANGS = { cpu: 5 };
+const LIVE = { stopGraceSeconds: 300 };
+const near = (value, want) => assert.ok(Math.abs(value - want) <= 5, `${value} s, want ${want} s`);
+
+test('update and restore: a hanging server is killed after 90 s, 105 s with the second save', async (t) => {
+    alerts(LIVE);
+    for (const [version, want] of [['1.12.2', 90], ['1.21.1', 105]]) {
+        assert.strictEqual(await byUpdate(t, HANGS, version), want, `update ${version}`);
+        assert.strictEqual(await byRestore(t, HANGS, version), want, `restore ${version}`);
     }
 });
 
-test('update: the grace follows the config of the reboot scheduler', async (t) => {
-    rs.runtimeConfig = { playerAlerts: { stopGraceSeconds: 60 } };
-    assert.strictEqual(await byUpdate(t, { cpu: 5 }, '1.12.2'), 60);
+test('update: a server that waits idle for 80 s in its stop is not killed', async (t) => {
+    alerts(LIVE);
+    assert.strictEqual(await byUpdate(t, { cpu: 0, offlineAfter: 80 }, '1.12.2'), null);
 });
 
-test('update: a process that never started the scheduler takes the grace from config.json', async (t) => {
-    const config = require('../config/config.json');
-    const saved = config.scheduler;
+test('reboot: keeps stopGraceSeconds, whatever the keys of the update say', async () => {
+    alerts({ ...LIVE, updateStopGraceSeconds: 40, updateStopGraceSecondsByServer: { [SID]: 50 } });
+    near(await byReboot(HANGS, '1.12.2'), 300);
+    near(await byReboot(HANGS, '1.21.1'), 315);
+});
+
+test('update: one value for all servers, and one server with its own', async (t) => {
+    alerts({ ...LIVE, updateStopGraceSecondsByServer: { [SID]: 300 } });
+    assert.strictEqual(await byUpdate(t, HANGS, '1.12.2'), 300);
+    assert.strictEqual(await byRestore(t, HANGS, '1.21.1'), 315);
+    assert.strictEqual(await byUpdate(t, HANGS, '1.12.2', 'bbbb0002'), 90, 'the other servers');
+
+    alerts({ ...LIVE, updateStopGraceSeconds: 60, updateStopGraceSecondsByServer: { [SID]: 300 } });
+    assert.strictEqual(await byUpdate(t, HANGS, '1.12.2'), 300);
+    assert.strictEqual(await byUpdate(t, HANGS, '1.12.2', 'bbbb0002'), 60);
+});
+
+test('update: 90 s without the keys, and for a value that is no positive number', async (t) => {
+    for (const scheduler of [undefined, {}, { rebootScheduler: {} }, { rebootScheduler: { playerAlerts: {} } }]) {
+        config.scheduler = scheduler;
+        assert.strictEqual(await byUpdate(t, HANGS, '1.12.2'), 90, JSON.stringify(scheduler));
+    }
+    for (const bad of [null, 0, -5, '300', true, {}]) {
+        alerts({ updateStopGraceSeconds: bad, updateStopGraceSecondsByServer: { [SID]: bad } });
+        assert.strictEqual(await byUpdate(t, HANGS, '1.12.2'), 90, JSON.stringify(bad));
+    }
+    alerts({ updateStopGraceSeconds: 60, updateStopGraceSecondsByServer: { [SID]: '300' } });
+    assert.strictEqual(await byUpdate(t, HANGS, '1.12.2'), 60, 'a bad own value falls back to the one for all');
+    alerts({ updateStopGraceSecondsByServer: null });
+    assert.strictEqual(await byUpdate(t, HANGS, '1.12.2'), 90);
+});
+
+test('update: a process that never started the reboot scheduler reads the same values', async (t) => {
+    alerts({ ...LIVE, updateStopGraceSecondsByServer: { [SID]: 240 } });
     rs.runtimeConfig = null;
-    try {
-        config.scheduler = { rebootScheduler: { playerAlerts: { stopGraceSeconds: 300 } } };
-        assert.strictEqual(await byUpdate(t, { cpu: 5 }, '1.12.2'), 300);
-        assert.strictEqual(await byUpdate(t, { cpu: 5 }, '1.21.1'), 315);
-        for (const scheduler of [{ rebootScheduler: {} }, {}, undefined]) {
-            config.scheduler = scheduler;
-            assert.strictEqual(await byUpdate(t, { cpu: 5 }, '1.12.2'), 120);
-        }
-        assert.strictEqual(rs.runtimeConfig, null, 'the scheduler itself is left alone');
-    } finally {
-        config.scheduler = saved;
-    }
+    assert.strictEqual(await byUpdate(t, HANGS, '1.12.2'), 240);
+    assert.strictEqual(await byUpdate(t, HANGS, '1.12.2', 'bbbb0002'), 90);
 });
