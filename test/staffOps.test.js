@@ -109,15 +109,7 @@ beforeEach(() => {
         snapFirst: { _id: 'snapFirst', uuid: FIRST, name: 'Rowan', reason: 'logout', dim: '0', items: [{ slot: 0, id: 'x', count: 1 }], takenAt: day(9).toISOString() },
         snapSecond: { _id: 'snapSecond', uuid: SECOND, name: 'Rowan', reason: 'logout', dim: '0', items: [], takenAt: day(19).toISOString() }
     };
-    yggdrasil.runOp = async (server, op, timeoutMs, until = yggdrasil.TERMINAL_OP_STATES) => {
-        sent.push(op);
-        try {
-            return execute(op);
-        } catch (err) {
-            if (until.includes('waiting_player')) return { _id: err.opId, state: 'waiting_player', result: null };
-            throw err;
-        }
-    };
+    yggdrasil.runOp = async (server, op) => { sent.push(op); return execute(op); };
     yggdrasil.createOp = async (server, op) => {
         sent.push(op);
         try { execute(op); } catch { /* it waits for the login */ }
@@ -136,6 +128,13 @@ beforeEach(() => {
     };
     yggdrasil.listInventorySnapshots = async (server, uuid) => Object.values(snapshots).filter(s => s.uuid === uuid);
     yggdrasil.getInventorySnapshot = async id => snapshots[id];
+
+    // Asked to stop at waiting_player, the wait ends there for somebody offline and not with a timeout.
+    const { runOp: runToTheEnd } = yggdrasil;
+    yggdrasil.runOp = (server, op, timeoutMs, until = []) => runToTheEnd(server, op).catch(err => {
+        if (until.includes('waiting_player')) return { _id: err.opId, state: 'waiting_player', result: null };
+        throw err;
+    });
 });
 
 /**
