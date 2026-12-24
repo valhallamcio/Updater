@@ -108,7 +108,11 @@ beforeEach(() => {
         snapSecond: { _id: 'snapSecond', uuid: SECOND, name: 'Rowan', reason: 'logout', dim: '0', items: [], takenAt: day(19).toISOString() }
     };
     yggdrasil.runOp = async (server, op) => { sent.push(op); return execute(op); };
-    yggdrasil.createOp = async (server, op) => { sent.push(op); execute(op); return { op: { _id: 'OP1' } }; };
+    yggdrasil.createOp = async (server, op) => {
+        sent.push(op);
+        try { execute(op); } catch { /* it waits for the login */ }
+        return { op: { _id: 'OP1' } };
+    };
     yggdrasil.getOp = async () => ({ _id: 'OP1', state: 'completed', children: [] });
     yggdrasil.listOps = async () => [];
     // The endpoint sends its own inspect_inventory, by id when it gets an id. Offline: the newest snapshot.
@@ -213,8 +217,8 @@ for (const name of Object.keys(JARS)) {
             const shown = await call(c, FIRST);
             assert.deepStrictEqual(hits, [], c.type);
             if (isQuest(c.type)) {
-                assert.deepStrictEqual(sent, [], 'by name on the old jars, so it does not wait for a login');
-                assert.match(shown, /is not online on \*\*gtnh\*\*. Nothing was sent/);
+                assert.deepStrictEqual(sent, [], 'by name on the old jars, so it does not wait without a click');
+                assert.match(shown, /is not online on \*\*gtnh\*\*.*Nothing was sent/s);
             } else {
                 assert.deepStrictEqual(sent[0].target, { uuid: FIRST }, `${c.type} waits for the id`);
             }
@@ -229,6 +233,32 @@ test('quest operations and the account reset carry the name the server has for t
         await call(c, FIRST);
         assert.deepStrictEqual(sent.map(op => op.target), [{ uuid: FIRST, name: 'Rowan2' }], c.type);
     }
+});
+
+const byNameOnly = COMMANDS.filter(c => isQuest(c.type));
+
+test('quest operations and the account reset for somebody offline: one more click, and the text says what it does', async () => {
+    for (const c of byNameOnly) {
+        for (const [last, count] of [[[], 0], [['cancel'], 0], [['queue'], 1]]) {
+            sent = [];
+            const shown = await run(c.name, { ...c.strings, player: 'Solo', server: 'gtnh' }, [...(c.after || []), ...last]);
+            assert.match(shown, new RegExp(`Solo.*${SOLO}.*not online on .*gtnh.*last seen <t:${day(21) / 1000}:R>.*runs at the next login.*finds the player by the name \\*\\*Solo\\*\\*, not by the id`), c.type);
+            assert.deepStrictEqual(sent.map(op => op.target), Array(count).fill({ uuid: SOLO, name: 'Solo' }), `${c.type} ${last}`);
+            if (!count) assert.match(shown, /Nothing was sent/);
+        }
+    }
+});
+
+test('quest operations and the account reset for somebody offline are refused when the name has or had another holder', async () => {
+    // Rowan: the first account had the name before. Twin: two docs, and an id does not make the name safe.
+    for (const player of [SECOND, TWIN_BACK, TWIN_GONE]) {
+        for (const c of byNameOnly) {
+            const shown = await call(c, player, []);
+            assert.match(shown, /somebody else has or had this name. Nothing was sent/, c.type);
+            assert.doesNotMatch(shown, /"queue"/, c.type);
+        }
+    }
+    assert.deepStrictEqual(sent, []);
 });
 
 test('an answer from the player file of somebody offline is not "online"', async () => {

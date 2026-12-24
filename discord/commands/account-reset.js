@@ -8,8 +8,8 @@
  * per-child progress via the ops WS events; a failed chain names its checkpoint and can
  * be resumed with the button (fresh child, completed steps stay done).
  * The children take the target of the chain, and the jars of today find the player of
- * quest_reset by name alone. So a chain starts only while the player with the picked id is
- * online, with the id and the name the server has for them.
+ * quest_reset by name alone. So a chain carries the id and the name the server has for it.
+ * Waiting for a login by name takes one more click.
  */
 
 const {
@@ -26,7 +26,7 @@ const yggdrasil = require('../../modules/yggdrasil');
 const sessionLogger = require('../../modules/sessionLogger');
 const { label: playerLabel } = require('../../modules/playerTarget');
 const { isValidUuid } = require('../../modules/uuidUtils');
-const { pickPlayer, onlineTarget } = require('./util/pickPlayer');
+const { pickPlayer, namedTarget } = require('./util/pickPlayer');
 
 const CHAIN = ['inspect_inventory (snapshot)', 'quest_reset (ALL)', 'claims', 'team_reset', 'inventory_clear'];
 
@@ -101,7 +101,7 @@ async function watchChain(interaction, opId, player, server) {
 module.exports = {
     data: new SlashCommandBuilder()
         .setName('account-reset')
-        .setDescription('FULL account reset: quests, claims, team, inventory (dangerous!, player must be online)')
+        .setDescription('FULL account reset: quests, claims, team, inventory (dangerous!)')
         .setDefaultMemberPermissions(1099511627776)
         .addStringOption(o => o.setName('player').setDescription('Player name or id').setRequired(true))
         .addStringOption(o => o.setName('server').setDescription('Server tag or id').setRequired(true))
@@ -148,7 +148,7 @@ module.exports = {
 
         const player = await pickPlayer(submitted, wanted);
         if (!player) return;
-        const target = await onlineTarget(server, player, text => submitted.editReply(text));
+        const target = await namedTarget(submitted, server, player, p => submitted.editReply(p));
         if (!target) return;
 
         const params = {};

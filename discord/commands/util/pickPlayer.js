@@ -58,7 +58,7 @@ async function pickPlayer(interaction, typed) {
             shown.length === 1 ? 'Nobody has this name now. This player had it earlier:' : 'More than one player has or had this name:',
             ...shown.map(candidateLine)
         ].join('\n'))
-        .setFooter({ text: 'Nothing is sent before you pick.' });
+        .setFooter({ text: 'Nothing is sent before you pick. Name changes since April 2026 can be missing here.' });
     const msg = await interaction.editReply({
         embeds: [embed],
         components: [
@@ -90,25 +90,53 @@ async function pickPlayer(interaction, typed) {
 
 /**
  * The `target` of an operation that the jars of today find by name alone: the id, and the name the
- * server has for that id at this moment. Offline, the name could be somebody else's at the next login.
+ * server has for that id at this moment. For somebody offline it is the name of the last login. That
+ * one is sent only when nobody else has or had it, and after one more click.
+ * @param {object} interaction The interaction of the staff member.
  * @param {string} server Server tag or id.
- * @param {{uuid: string, name: string}} player From pickPlayer.
- * @param {function} reply Shows a text when the answer is null.
- * @returns {Promise<{uuid: string, name: string}|null>} Null when nothing may be sent.
+ * @param {{uuid: string, name: string, lastSeen: Date|null}} player From pickPlayer.
+ * @param {function} send Shows a payload and gives the message back (editReply or followUp).
+ * @returns {Promise<{uuid: string, name: string}|null>} Null when nothing may be sent. The reply says why.
  */
-async function onlineTarget(server, player, reply) {
-    let name;
+async function namedTarget(interaction, server, player, send) {
+    const who = playerTarget.label(player);
+    let alone;
     try {
-        name = await playerTarget.onlineName(server, player.uuid);
+        const name = await playerTarget.onlineName(server, player.uuid);
+        if (name) return { uuid: player.uuid, name };
+        alone = await playerTarget.holdsNameAlone(player);
     } catch (err) {
-        await reply(`❌ Could not check who is online on **${server}** (${err.response?.data?.error?.message ?? err.message}). Nothing was sent.`);
+        await send(`❌ Could not check ${who} on **${server}** (${err.response?.data?.error?.message ?? err.message}). Nothing was sent.`);
         return null;
     }
-    if (!name) {
-        await reply(`❌ ${playerTarget.label(player)} is not online on **${server}**. Nothing was sent. This operation finds its player by name there, so it only goes out while the player with this id is online.`);
+    if (!alone) {
+        await send(`❌ ${who} is not online on **${server}**, and somebody else has or had this name. Nothing was sent. On the jars of today this operation finds its player by the name, so it can only go out while this player is online.`);
         return null;
     }
-    return { uuid: player.uuid, name };
+
+    const seen = player.lastSeen ? `, last seen <t:${Math.floor(player.lastSeen.getTime() / 1000)}:R>` : '';
+    const msg = await send({
+        content: `⚠️ ${who} is not online on **${server}**${seen}. It can wait up to 7 days and runs at the next login. On the jars of today it then finds the player by the name **${player.name}**, not by the id.`,
+        components: [new ActionRowBuilder().addComponents(
+            new ButtonBuilder().setCustomId('queue').setLabel('Run it at the next login').setStyle(ButtonStyle.Danger),
+            new ButtonBuilder().setCustomId('cancel').setLabel('Cancel').setStyle(ButtonStyle.Secondary))]
+    });
+    let press;
+    try {
+        press = await msg.awaitMessageComponent({
+            filter: i => i.user.id === interaction.user.id,
+            time: PICK_MS
+        });
+    } catch {
+        await interaction.editReply({ message: msg, content: `Nobody confirmed for ${who}. Nothing was sent.`, components: [] });
+        return null;
+    }
+    if (press.customId !== 'queue') {
+        await press.update({ content: 'Cancelled. Nothing was sent.', components: [] });
+        return null;
+    }
+    await press.update({ content: `Goes out for the next login of ${who} on **${server}**.`, components: [] });
+    return { uuid: player.uuid, name: player.name };
 }
 
-module.exports = { pickPlayer, onlineTarget };
+module.exports = { pickPlayer, namedTarget };

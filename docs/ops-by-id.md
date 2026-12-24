@@ -50,15 +50,21 @@ the earlier holder and the new holder of a name online. No server ran.
 Yggdrasil (main, c205ebb) takes an id alone everywhere: a waiting operation wakes on the id (or the name, when it
 has one), the dry-run check compares the ids, and a restore must have the id of its snapshot.
 
-### Operations by name: only while the player is online
+### Quest operations and the account reset: the name counts
 
-Right before a quest operation or an account reset goes out, VU asks the server for the inventory of the id. The
-answer of an online player has the id and the name the server knows them by, and that name is sent. No such
-answer means offline, or no link: the command refuses and nothing waits for a login. Before, these operations
-waited up to 7 days for whoever joined with the name.
-When the player leaves in the seconds between the check and the run, the operation waits for the name. Mojang
-keeps a name for its last owner for about five weeks (not tested here), longer than an operation lives.
-With new jars on every server the check can go, and quest operations may wait for a login again.
+Right before one of them goes out, VU asks the server for the inventory of the id. The answer of an online
+player has the id and the name the server knows them by, and that name is sent. No such answer means offline,
+or no link. Then it depends on the name of the last login, the one that would be sent:
+
+|The name|What happens|
+|--|--|
+|nobody else has or had it|one more click. The text says that it runs at the next login and finds the player by the name. It waits up to 7 days|
+|somebody else has or had it, or the lookup failed|refused, nothing is sent|
+
+What is left: the player changed the name since the last login, another account took it, and that one joins
+within the 7 days, on an old jar. The text shows when the player was last seen. Mojang keeps a name for its last
+owner for about five weeks (not tested here), so for a player seen in the last month nobody else can have it yet.
+With new jars on every server the id decides here too, and the click can go.
 
 ## /restore-inventory
 

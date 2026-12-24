@@ -107,9 +107,15 @@ async function onlineName(server, uuid) {
     return String(inventory?.uuid).toLowerCase() === uuid && inventory.name ? inventory.name : null;
 }
 
+/** Whether a player is the only one who has or had their name, as far as findPlayers can know. */
+async function holdsNameAlone(player) {
+    const { sure, candidates } = await findPlayers(player.name);
+    return sure && candidates[0].uuid === player.uuid;
+}
+
 /** Name and id for a reply. */
 function label(player) {
     return `**${player.name}** (\`${player.uuid}\`)`;
 }
 
-module.exports = { findPlayers, onlineName, label, lastSeenOf };
+module.exports = { findPlayers, onlineName, holdsNameAlone, label, lastSeenOf };
