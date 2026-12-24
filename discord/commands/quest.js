@@ -5,6 +5,8 @@
  * Quest ops via the biforesting link (v2 phase 6): /quest search finds ids by name
  * (FTBQ hex / BQ int), /quest complete|reset run the op on the backend with the
  * console output captured in the result. Reset sits behind a confirm button.
+ * The jars of today find the player of a quest op by name alone, so both ops go out only
+ * while the player with the picked id is online, with the name the server has for them.
  */
 
 const {
@@ -16,6 +18,8 @@ const {
 } = require('discord.js');
 const yggdrasil = require('../../modules/yggdrasil');
 const sessionLogger = require('../../modules/sessionLogger');
+const { label: playerLabel } = require('../../modules/playerTarget');
+const { pickPlayer, onlineTarget } = require('./util/pickPlayer');
 
 function questLine(q) {
     const chapter = q.chapterTitle ? `[${q.chapterTitle}] ` : '';
@@ -36,8 +40,8 @@ function opOutcomeEmbed(title, doc) {
         ].filter(Boolean).join('\n'));
 }
 
-async function runQuestOp(interaction, server, type, player, questId, timeoutMs = 20000) {
-    const op = { type, target: { name: player }, params: {} };
+async function runQuestOp(interaction, server, type, target, questId, timeoutMs = 20000) {
+    const op = { type, target, params: {} };
     if (questId) op.params.questId = questId;
     // dangerous tier needs the server-side confirm flag — the Discord button already confirmed
     if (type === 'quest_reset') op.flags = { confirm: true };
@@ -61,12 +65,12 @@ module.exports = {
             .addStringOption(o => o.setName('text').setDescription('Search text (or an exact quest id)').setRequired(true)))
         .addSubcommand(s => s.setName('complete')
             .setDescription('Complete a quest for a player (player must be online)')
-            .addStringOption(o => o.setName('player').setDescription('Player name').setRequired(true))
+            .addStringOption(o => o.setName('player').setDescription('Player name or id').setRequired(true))
             .addStringOption(o => o.setName('server').setDescription('Server tag or id').setRequired(true))
             .addStringOption(o => o.setName('questid').setDescription('Quest id (find it with /quest search)').setRequired(true)))
         .addSubcommand(s => s.setName('reset')
-            .setDescription('Reset quest progress for a player — omit questid to reset ALL')
-            .addStringOption(o => o.setName('player').setDescription('Player name').setRequired(true))
+            .setDescription('Reset quest progress for a player — omit questid to reset ALL (player must be online)')
+            .addStringOption(o => o.setName('player').setDescription('Player name or id').setRequired(true))
             .addStringOption(o => o.setName('server').setDescription('Server tag or id').setRequired(true))
             .addStringOption(o => o.setName('questid').setDescription('Quest id — LEAVE EMPTY to reset everything')))
         .setDMPermission(false),
@@ -98,12 +102,16 @@ module.exports = {
             return;
         }
 
-        const player = interaction.options.getString('player');
+        const player = await pickPlayer(interaction, interaction.options.getString('player'));
+        if (!player) return;
+        const who = playerLabel(player);
         const questId = interaction.options.getString('questid');
 
         if (sub === 'complete') {
-            const doc = await runQuestOp(interaction, server, 'quest_complete', player, questId);
-            if (doc) await interaction.editReply({ embeds: [opOutcomeEmbed(`quest_complete ${questId} for ${player}`, doc)] });
+            const target = await onlineTarget(server, player, text => interaction.editReply(text));
+            if (!target) return;
+            const doc = await runQuestOp(interaction, server, 'quest_complete', target, questId);
+            if (doc) await interaction.editReply({ content: who, embeds: [opOutcomeEmbed(`quest_complete ${questId} for ${player.name}`, doc)] });
             else await interaction.editReply('Queued.');
             return;
         }
@@ -112,8 +120,8 @@ module.exports = {
         const scope = questId ? `quest \`${questId}\`` : '**ALL quests**';
         const embed = new EmbedBuilder()
             .setColor(0xe74c3c)
-            .setTitle(`Reset ${questId ? 'a quest' : 'ALL QUESTS'} for ${player} on ${server}?`)
-            .setDescription(`This resets ${scope} progress for **${player}**. No undo (progress isn't snapshotted).`);
+            .setTitle(`Reset ${questId ? 'a quest' : 'ALL QUESTS'} for ${player.name} on ${server}?`)
+            .setDescription(`This resets ${scope} progress for ${who}. No undo (progress isn't snapshotted).`);
         const row = new ActionRowBuilder().addComponents(
             new ButtonBuilder().setCustomId('confirm').setLabel(questId ? 'Reset it' : 'Reset EVERYTHING').setStyle(ButtonStyle.Danger),
             new ButtonBuilder().setCustomId('cancel').setLabel('Cancel').setStyle(ButtonStyle.Secondary));
@@ -136,8 +144,10 @@ module.exports = {
         await press.update({ components: [] });
 
         try {
-            const doc = await runQuestOp(interaction, server, 'quest_reset', player, questId);
-            if (doc) await interaction.followUp({ embeds: [opOutcomeEmbed(`quest_reset ${questId ?? 'ALL'} for ${player}`, doc)] });
+            const target = await onlineTarget(server, player, text => interaction.followUp(text));
+            if (!target) return;
+            const doc = await runQuestOp(interaction, server, 'quest_reset', target, questId);
+            if (doc) await interaction.followUp({ content: who, embeds: [opOutcomeEmbed(`quest_reset ${questId ?? 'ALL'} for ${player.name}`, doc)] });
         } catch (err) {
             sessionLogger.error('Quest', 'reset failed:', err.message);
             await interaction.followUp(`❌ Reset failed: ${err.response?.data?.error?.message ?? err.message}`);

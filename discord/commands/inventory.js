@@ -11,7 +11,9 @@ const {
 } = require('discord.js');
 const yggdrasil = require('../../modules/yggdrasil');
 const sessionLogger = require('../../modules/sessionLogger');
+const { label: playerLabel } = require('../../modules/playerTarget');
 const { buildInventoryEmbed } = require('./util/inventoryEmbed');
+const { pickPlayer } = require('./util/pickPlayer');
 
 module.exports = {
     data: new SlashCommandBuilder()
@@ -20,7 +22,7 @@ module.exports = {
         .setDefaultMemberPermissions(1099511627776)
         .addStringOption(option =>
             option.setName('player')
-            .setDescription('Player name or UUID')
+            .setDescription('Player name or id')
             .setRequired(true))
         .addStringOption(option =>
             option.setName('server')
@@ -29,29 +31,31 @@ module.exports = {
         .setDMPermission(false),
 
     async execute(interaction) {
-        const player = interaction.options.getString('player');
         const server = interaction.options.getString('server');
         await interaction.deferReply();
+        const player = await pickPlayer(interaction, interaction.options.getString('player'));
+        if (!player) return;
+        const who = playerLabel(player);
 
         let data;
         try {
-            data = await yggdrasil.getPlayerInventory(server, player);
+            data = await yggdrasil.getPlayerInventory(server, player.uuid);
         } catch (err) {
             const msg = err.response?.status === 404
-                ? `No inventory found for **${player}** on **${server}** (never linked/snapshotted).`
+                ? `No inventory found for ${who} on **${server}** (never linked/snapshotted).`
                 : `❌ ${err.message}`;
             await interaction.editReply(msg);
             return;
         }
 
-        const built = buildInventoryEmbed(data, player, server);
+        const built = buildInventoryEmbed(data, player.name, server);
         if (!built) {
-            await interaction.editReply(`❌ Empty response for **${player}** on **${server}**.`);
+            await interaction.editReply(`❌ Empty response for ${who} on **${server}**.`);
             return;
         }
 
         try {
-            await interaction.editReply({ embeds: [built.embed] });
+            await interaction.editReply({ embeds: [built.embed.setFooter({ text: `id ${player.uuid}` })] });
         } catch (err) {
             sessionLogger.error('Inventory', 'Failed to send embed:', err.message);
             await interaction.editReply(`❌ Embed too large — ${built.itemCount} items. (${err.message})`);

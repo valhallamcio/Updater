@@ -519,7 +519,7 @@ module.exports = {
             ({ op: created } = await yggdrasil.createOp(event.serverId, {
                 type: 'give_item',
                 params,
-                target: name ? { uuid, name } : { uuid },
+                target: { uuid }, // no name: old jars would also give to whoever has it in the 14 days
                 flags: { offlineMode: 'queue' },
                 expiresInMs: GIVE_EXPIRES_MS,
                 idempotencyKey

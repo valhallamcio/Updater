@@ -72,6 +72,7 @@ schedulers/       # Auto-discovered background tasks (plugin architecture)
      - `compressor.js` / `unpacker.js` - Archive handling
    - **Utilities:**
      - `perInstanceFiles.js` - Force-protect list for files that must differ between instances sharing a tag, plus `stashProtected`/`applyProtectedOverlay`/`diffInstanceManifests`
+     - `playerTarget.js` - Name or id to one player for link operations. Operations carry the id, never a name alone: read `docs/ops-by-id.md` before you add one
      - `initializer.js` - Config validation and generation
      - `sessionLogger.js` - Centralized logging
      - `errorHandler.js` - Global exception handling

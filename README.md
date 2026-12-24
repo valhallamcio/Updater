@@ -99,6 +99,7 @@ falling back to a legacy shared archive with the per-server snapshot laid over t
 | `/online` | Show online players across all servers |
 | `/stats` | Show server performance stats |
 | `/execute <server> <command>` | Execute a console command on a server. A tag runs on every instance and reports each one; an instance choice runs on that one only |
+| `/give-item`, `/remove-item`, `/restore-inventory`, `/inventory`, `/rescue`, `/quest`, `/account-reset` | Look at or change one player over the server link. `player` takes a name or an id. A name with more than one holder, now or earlier, asks which player is meant. What goes out per operation: [docs/ops-by-id.md](docs/ops-by-id.md) |
 | `/sync-group <status\|freeze\|unfreeze> <group>` | Read a player sync group, or pause and open moves between its instances. `unfreeze` refuses while an instance is down or on another pack unless `force:true` |
 | `/schedule-reboot` | Manage automatic reboots (status, force, enable, disable, history, abort, cleanup) |
 | `/schedule-execute` | Manually execute scheduled operations or run commands across servers |

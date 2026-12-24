@@ -2,10 +2,10 @@
  * Per-user deny list for the Moderate Members bot commands.
  *
  * Why: the Helper role (Dvergr) carries Moderate Members, and that bit opens the staff slash commands
- * /execute, /give-item, /remove-item, /inventory, /investigate, /rescue, /account-reset, /quest,
- * /creativeok, /schedule-player and /schedule-execute. Discord only checks the bar, so one person cannot
- * be kept out of those commands without a code check. A listed user keeps the role and its timeouts, and
- * loses these commands. Public commands (no bar) and the other staff bars are not touched.
+ * /execute, /give-item, /remove-item, /restore-inventory, /inventory, /investigate, /rescue,
+ * /account-reset, /quest, /creativeok, /schedule-player and /schedule-execute. Discord only checks the
+ * bar, so one person cannot be kept out of those commands without a code check. A listed user keeps the
+ * role and its timeouts, and loses these commands. Public commands (no bar) and the other staff bars are not touched.
  *
  * Add or remove a user here, commit, push, then restart the bot (it loads this file once).
  * The check runs in discord/events/interactionCreate.js before any command or autocomplete.

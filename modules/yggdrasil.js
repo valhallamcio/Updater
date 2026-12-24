@@ -135,6 +135,22 @@ async function getPlayerInventory(server, player) {
 }
 
 /**
+ * The stored inventory snapshots of a player on a server, newest first (at most 25, no NBT).
+ * @param {string} uuid The player's id. By name the endpoint takes whoever was last seen under it.
+ * @returns {Array} { _id, uuid, name, reason, dim, items, takenAt, ... }
+ */
+async function listInventorySnapshots(server, uuid) {
+    const response = await client.get(`/biforesting/${encodeURIComponent(server)}/players/${encodeURIComponent(uuid)}/inventory-snapshots`);
+    return response.data.data.snapshots;
+}
+
+/** One stored inventory snapshot. */
+async function getInventorySnapshot(snapshotId) {
+    const response = await client.get(`/biforesting/inventory-snapshots/${encodeURIComponent(snapshotId)}`);
+    return response.data.data;
+}
+
+/**
  * Quest registry search (v2 phase 6): exact-id hit, then text relevance, then substring.
  * Response: { instanceKey, source: 'ftbq'|'bq', registryCount, dumpedAt, count, quests }.
  */
@@ -325,6 +341,8 @@ module.exports = {
     TERMINAL_OP_STATES,
     getLinkSession,
     getPlayerInventory,
+    listInventorySnapshots,
+    getInventorySnapshot,
     searchQuests,
     searchItems,
     connect,

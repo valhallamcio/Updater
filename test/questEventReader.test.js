@@ -14,7 +14,7 @@
  *  - a lost race or a crash after the `$inc` wastes that number, and the next pass takes a new one,
  *  - a week closes once, and only a week that met its target marks rewards,
  *  - a reward goes out as ONE `give_item` op per key: by the event's Pterodactyl id,
- *    target by uuid and name, `offlineMode: 'queue'`, a 14-day expiry, and the key
+ *    target by uuid alone, `offlineMode: 'queue'`, a 14-day expiry, and the key
  *    `qe:<eventId>:<reward key>:<uuid>`,
  *  - an event without `milestones` or `finisher` keeps its count key, reward keys and docs,
  *  - with the ops lever off nothing is sent, and the rewards wait as `pending`,
@@ -365,12 +365,12 @@ test('rewards: queued as give_item ops that wait 14 days for the player', async 
         assert.match(op.params.nbt, /^[A-Za-z0-9+/]+={0,2}$/);
     }
     const toA = created.find(c => c.op.idempotencyKey === `qe:dj2r-s2:founder:${A}`).op;
-    assert.deepStrictEqual(toA.target, { uuid: A, name: 'Alp' });
+    assert.deepStrictEqual(toA.target, { uuid: A }, 'the uuid alone, also when the name is known');
     assert.strictEqual(toA.params.id, 'simple_trophies:trophy');
     const trophy = new NBTReader(Buffer.from(toA.params.nbt, 'base64')).readTag().value;
     assert.strictEqual(trophy.TrophyName.value, `DJ2 Season 2 Founder #${progress[pid(A)].founderNo}`);
     const toC = created.find(c => c.op.idempotencyKey === `qe:dj2r-s2:week0:${C}`).op;
-    assert.deepStrictEqual(toC.target, { uuid: C }, 'no known name: the uuid alone');
+    assert.deepStrictEqual(toC.target, { uuid: C });
     assert.strictEqual(toC.params.id, 'minecraft:skull');
     assert.strictEqual(toC.params.meta, 3);
 

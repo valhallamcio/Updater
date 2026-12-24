@@ -373,8 +373,8 @@ module.exports = {
         }
         if (!linked) return fallback();
 
-        // The mod tries the uuid first and the name after it.
-        const target = cake.uuid ? { uuid: cake.uuid, name: trigger.playerId } : { name: trigger.playerId };
+        // With an id the name stays out: jars up to 6354bc2 also take whoever is online with the name.
+        const target = cake.uuid ? { uuid: cake.uuid } : { name: trigger.playerId };
         let created;
         try {
             ({ op: created } = await yggdrasil.createOp(serverRef, {

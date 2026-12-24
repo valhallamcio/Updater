@@ -4,9 +4,12 @@
  * -----
  * Full account reset via the biforesting compound op (v2 phase 7): snapshot -> quest
  * reset -> claims transfer/release -> team reset -> inventory clear, one checkpointed
- * chain. Dangerous tier: staff must TYPE THE PLAYER NAME to confirm. Live per-child
- * progress via the ops WS events; a failed chain names its checkpoint and can be
- * resumed with the button (fresh child, completed steps stay done).
+ * chain. Dangerous tier: staff must TYPE THE PLAYER NAME (or the id) to confirm. Live
+ * per-child progress via the ops WS events; a failed chain names its checkpoint and can
+ * be resumed with the button (fresh child, completed steps stay done).
+ * The children take the target of the chain, and the jars of today find the player of
+ * quest_reset by name alone. So a chain starts only while the player with the picked id is
+ * online, with the id and the name the server has for them.
  */
 
 const {
@@ -21,6 +24,9 @@ const {
 } = require('discord.js');
 const yggdrasil = require('../../modules/yggdrasil');
 const sessionLogger = require('../../modules/sessionLogger');
+const { label: playerLabel } = require('../../modules/playerTarget');
+const { isValidUuid } = require('../../modules/uuidUtils');
+const { pickPlayer, onlineTarget } = require('./util/pickPlayer');
 
 const CHAIN = ['inspect_inventory (snapshot)', 'quest_reset (ALL)', 'claims', 'team_reset', 'inventory_clear'];
 
@@ -35,8 +41,8 @@ function progressEmbed(player, server, children, state) {
     const color = state === 'completed' ? 0x2ecc71 : state === 'failed' ? 0xe74c3c : 0xf39c12;
     return new EmbedBuilder()
         .setColor(color)
-        .setTitle(`Account reset — ${player} on ${server} (${state})`)
-        .setDescription(lines.join('\n'));
+        .setTitle(`Account reset — ${player.name} on ${server} (${state})`)
+        .setDescription([playerLabel(player), ...lines].join('\n'));
 }
 
 async function watchChain(interaction, opId, player, server) {
@@ -95,9 +101,9 @@ async function watchChain(interaction, opId, player, server) {
 module.exports = {
     data: new SlashCommandBuilder()
         .setName('account-reset')
-        .setDescription('FULL account reset: quests, claims, team, inventory (dangerous!)')
+        .setDescription('FULL account reset: quests, claims, team, inventory (dangerous!, player must be online)')
         .setDefaultMemberPermissions(1099511627776)
-        .addStringOption(o => o.setName('player').setDescription('Player name').setRequired(true))
+        .addStringOption(o => o.setName('player').setDescription('Player name or id').setRequired(true))
         .addStringOption(o => o.setName('server').setDescription('Server tag or id').setRequired(true))
         .addStringOption(o => o.setName('claims').setDescription('transfer (default, to hold team) | release')
             .addChoices({ name: 'transfer', value: 'transfer' }, { name: 'release', value: 'release' }))
@@ -105,21 +111,23 @@ module.exports = {
         .setDMPermission(false),
 
     async execute(interaction) {
-        const player = interaction.options.getString('player');
+        const wanted = interaction.options.getString('player').trim();
+        const byId = isValidUuid(wanted);
         const server = interaction.options.getString('server');
         const claims = interaction.options.getString('claims');
         const holdTeam = interaction.options.getString('holdteam');
 
-        // dangerous tier: type the player name to confirm
+        // dangerous tier: type the player name (or the id) to confirm
+        const input = new TextInputBuilder()
+            .setCustomId('typed')
+            .setLabel(byId ? 'Type the id to confirm' : `Type "${wanted.slice(0, 27)}" to confirm`)
+            .setStyle(TextInputStyle.Short)
+            .setRequired(true);
+        if (byId) input.setPlaceholder(wanted);
         const modal = new ModalBuilder()
             .setCustomId('account-reset-confirm')
-            .setTitle(`Reset ${player}'s account?`)
-            .addComponents(new ActionRowBuilder().addComponents(
-                new TextInputBuilder()
-                    .setCustomId('typed')
-                    .setLabel(`Type "${player.slice(0, 38)}" to confirm`)
-                    .setStyle(TextInputStyle.Short)
-                    .setRequired(true)));
+            .setTitle(byId ? 'Reset this account?' : `Reset ${wanted.slice(0, 27)}'s account?`)
+            .addComponents(new ActionRowBuilder().addComponents(input));
         await interaction.showModal(modal);
 
         let submitted;
@@ -132,11 +140,16 @@ module.exports = {
             return; // modal timed out
         }
         const typed = submitted.fields.getTextInputValue('typed');
-        if (typed.toLowerCase() !== player.toLowerCase()) {
-            await submitted.reply({ content: `❌ Name mismatch ("${typed}" ≠ "${player}") — aborted.`, ephemeral: true });
+        if (typed.trim().toLowerCase() !== wanted.toLowerCase()) {
+            await submitted.reply({ content: `❌ Mismatch ("${typed}" ≠ "${wanted}") — aborted.`, ephemeral: true });
             return;
         }
         await submitted.deferReply();
+
+        const player = await pickPlayer(submitted, wanted);
+        if (!player) return;
+        const target = await onlineTarget(server, player, text => submitted.editReply(text));
+        if (!target) return;
 
         const params = {};
         if (claims) params.claims = claims;
@@ -146,16 +159,16 @@ module.exports = {
             created = await yggdrasil.createOp(server, {
                 type: 'account_reset',
                 params,
-                target: { name: player },
+                target,
                 // dangerous tier needs the server-side confirm flag — the type-the-name modal confirmed
                 flags: { confirm: true }
             });
         } catch (err) {
             sessionLogger.error('AccountReset', 'create failed:', err.message);
-            await submitted.editReply(`❌ Failed to start: ${err.response?.data?.error?.message ?? err.message}`);
+            await submitted.editReply(`❌ Failed to start for ${playerLabel(player)}: ${err.response?.data?.error?.message ?? err.message}`);
             return;
         }
-        sessionLogger.info('AccountReset', `${interaction.user.tag} started account_reset ${created.op._id} for ${player} on ${server}`);
+        sessionLogger.info('AccountReset', `${interaction.user.tag} started account_reset ${created.op._id} for ${player.name} (${player.uuid}) on ${server}`);
         await watchChain(submitted, created.op._id, player, server);
     }
 };

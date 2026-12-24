@@ -358,7 +358,7 @@ test('give: no link session for the INSTANCE runs the console fallback', async (
     assert.deepStrictEqual(again.map(r => r.via), ['pterodactyl']);
 });
 
-test('give: the op is one give_item addressed to the instance, by uuid and name, replay-safe', async () => {
+test('give: the op is one give_item addressed to the instance, by uuid alone, replay-safe', async () => {
     opRig({ wait: { _id: 'OPG', state: 'completed', attempts: 1, result: { ok: true, data: { given: 100, requested: 100, full: false } } } });
     await scheduler.runGive(giveTrigger(), SERVER);
     const [create] = calls('create');
@@ -366,7 +366,7 @@ test('give: the op is one give_item addressed to the instance, by uuid and name,
     assert.deepStrictEqual(create.op, {
         type: 'give_item',
         params: { id: 'minecraft:cake', count: 100, overflow: 'fail' },
-        target: { uuid: CAKE_UUID, name: 'Alp' },
+        target: { uuid: CAKE_UUID },
         expiresInMs: 60000,
         execTimeoutMs: 120000,
         idempotencyKey: 'cakebank:job-g'

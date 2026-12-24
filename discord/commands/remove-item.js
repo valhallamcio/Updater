@@ -5,6 +5,7 @@
  * Remove items from a player via the biforesting link (v2 phase 5): dry-run first,
  * staff confirms the exact plan, apply cites the dry-run (server-side enforced).
  * Identical UX online/offline — an offline dry-run queues for the next login.
+ * Both ops go out with the player's id alone.
  */
 
 const {
@@ -16,6 +17,8 @@ const {
 } = require('discord.js');
 const yggdrasil = require('../../modules/yggdrasil');
 const sessionLogger = require('../../modules/sessionLogger');
+const { label: playerLabel } = require('../../modules/playerTarget');
+const { pickPlayer } = require('./util/pickPlayer');
 
 function planLines(result) {
     const removed = result?.removed || [];
@@ -27,7 +30,7 @@ module.exports = {
         .setName('remove-item')
         .setDescription('Remove items from a player (dry-run + confirm)!')
         .setDefaultMemberPermissions(1099511627776)
-        .addStringOption(o => o.setName('player').setDescription('Player name').setRequired(true))
+        .addStringOption(o => o.setName('player').setDescription('Player name or id').setRequired(true))
         .addStringOption(o => o.setName('server').setDescription('Server tag or id').setRequired(true))
         .addStringOption(o => o.setName('id').setDescription('Item id (legacy meta as id@meta)').setRequired(true))
         .addIntegerOption(o => o.setName('count').setDescription('How many (with mode exact/atMost)'))
@@ -37,7 +40,6 @@ module.exports = {
         .setDMPermission(false),
 
     async execute(interaction) {
-        const player = interaction.options.getString('player');
         const server = interaction.options.getString('server');
         const params = { id: interaction.options.getString('id') };
         const count = interaction.options.getInteger('count');
@@ -48,29 +50,32 @@ module.exports = {
         if (slots) params.slots = slots;
 
         await interaction.deferReply();
+        const player = await pickPlayer(interaction, interaction.options.getString('player'));
+        if (!player) return;
+        const who = playerLabel(player);
 
         let dryDoc;
         try {
             dryDoc = await yggdrasil.runOp(server, {
                 type: 'remove_item',
                 params,
-                target: { name: player },
+                target: { uuid: player.uuid },
                 flags: { dryRun: true }
             }, 15000);
         } catch (err) {
-            await interaction.editReply(`⏳ Dry-run didn't finish (${err.message}) — player likely offline; it queued for their next login. Re-run once they're on.`);
+            await interaction.editReply(`⏳ Dry-run for ${who} didn't finish (${err.message}) — player likely offline; it queued for their next login. Re-run once they're on.`);
             return;
         }
         if (dryDoc.state !== 'completed') {
-            await interaction.editReply(`Dry-run ${dryDoc.state}${dryDoc.result?.error ? `: ${dryDoc.result.error}` : ''} — player offline queues for next login.`);
+            await interaction.editReply(`Dry-run for ${who} ${dryDoc.state}${dryDoc.result?.error ? `: ${dryDoc.result.error}` : ''} — player offline queues for next login.`);
             return;
         }
 
         const plan = dryDoc.result?.data;
         const embed = new EmbedBuilder()
             .setColor(0xe67e22)
-            .setTitle(`remove_item plan — ${plan?.player ?? player} on ${server}`)
-            .setDescription(`Would remove **${plan?.totalRemoved ?? 0}** item(s):\n${planLines(plan)}`)
+            .setTitle(`remove_item plan — ${player.name} on ${server}`)
+            .setDescription(`${who}\nWould remove **${plan?.totalRemoved ?? 0}** item(s):\n${planLines(plan)}`)
             .setFooter({ text: `dry-run ${dryDoc._id} — confirm within 15 min` });
 
         if (!plan || plan.totalRemoved === 0) {
@@ -103,18 +108,18 @@ module.exports = {
             const applied = await yggdrasil.runOp(server, {
                 type: 'remove_item',
                 params,
-                target: { name: player },
+                target: { uuid: player.uuid },
                 confirmedFromDryRun: dryDoc._id
             }, 15000);
             const res = applied.result?.data;
             if (applied.state === 'completed') {
                 await interaction.followUp({
                     embeds: [new EmbedBuilder().setColor(0x2ecc71)
-                        .setTitle(`Removed ${res?.totalRemoved ?? '?'} item(s) from ${res?.player ?? player}`)
-                        .setDescription(planLines(res))]
+                        .setTitle(`Removed ${res?.totalRemoved ?? '?'} item(s) from ${player.name}`)
+                        .setDescription(`${who}\n${planLines(res)}`)]
                 });
             } else {
-                await interaction.followUp(`Apply ${applied.state}: ${applied.result?.error ?? 'see /ops'}`);
+                await interaction.followUp(`Apply for ${who} ${applied.state}: ${applied.result?.error ?? 'see /ops'}`);
             }
         } catch (err) {
             sessionLogger.error('RemoveItem', 'apply failed:', err.message);
