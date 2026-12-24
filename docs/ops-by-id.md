@@ -39,15 +39,16 @@ the reply shows name and id. The id always works.
 |remove_item, dry run and apply (/remove-item)|the same|id, then name. Offline edit: id|id|no|
 |teleport to spawn (/rescue)|the same|id, then name. Offline edit: id|id|no|
 |inspect_inventory (/inventory, /rescue, the online check below)|the same|id, then name. Offline edit: id|id|no|
+|restore_inventory (/restore-inventory)|NAME first, then id|id, then name|id|no|
 |quest_complete, quest_reset (/quest)|name only, fails without one|name only, fails without one|id and the name the server has for the id|only by name, so see below|
 |account_reset (/account-reset)|its children get the same target: quest_reset by name only, team and claims by id then name, the rest as above|the same, team and claims by id|id and the name the server has for the id|only by name, so see below|
 
-Checked by reading `ServerPlayerOps`, `ServerInvSnapshots`, `OfflinePlayerOps`, `TeamOps` and `QuestOps` of the
-four trees at 6354bc2. `test/staffOps.test.js` runs every command against these lookups with
+Checked by reading `ServerPlayerOps`, `ServerInvSnapshots`, `ServerInvRestore`, `OfflinePlayerOps`, `TeamOps` and
+`QuestOps` of the four trees at 6354bc2. `test/staffOps.test.js` runs every command against these lookups with
 the earlier holder and the new holder of a name online. No server ran.
 
 Yggdrasil (main, c205ebb) takes an id alone everywhere: a waiting operation wakes on the id (or the name, when it
-has one), and the dry-run check compares the ids.
+has one), the dry-run check compares the ids, and a restore must have the id of its snapshot.
 
 ### Quest operations and the account reset: the name counts
 
@@ -73,7 +74,8 @@ does not answer in time, because the operation exists by then.
 
 ## /restore-inventory
 
-No such command here, it has a branch of its own (restore-inventory-command). Nothing in this repo sends
-`restore_inventory`. The API of Yggdrasil takes it from whoever calls it, so the check that a snapshot goes to
-its own player is there: branch waiting-ops-by-id, 82ec1aa. Main (c205ebb) checks only the name when the caller
-sends no id.
+It shows the id and the date of the snapshot. Without `snapshot` staff pick from the snapshots of the player's
+id, with it any snapshot can be named. When its id is not the player's, the command refuses, and only the extra
+button "Restore it to the other player anyway" sends it, with `flags.snapshotOwner` set to the snapshot's id.
+Yggdrasil takes that field from branch waiting-ops-by-id on (82ec1aa) and checks it against the stored snapshot.
+Main (c205ebb) does not know it and refuses the operation, so the reply is its error and nothing changes.
