@@ -145,6 +145,19 @@ test('update: one value for all servers, and one server with its own', async (t)
     assert.strictEqual(await byUpdate(t, HANGS, '1.12.2', 'bbbb0002'), 60);
 });
 
+test('update: two instances in one run each get their own value', async (t) => {
+    alerts({ ...LIVE, updateStopGraceSecondsByServer: { bbbb0002: 300 } });
+    const waits = {};
+    let stopAt;
+    pterodactyl.sendPowerAction.mock.mockImplementation(async (id, action) => {
+        panel[`${action}At`] = clock;
+        if (action === 'stop') { stopAt = clock; panel.killAt = null; } else waits[id] = (clock - stopAt) / 1000;
+    });
+    panel = fakePanel(HANGS);
+    await onTimers(t, () => freezeAndShutdown({ tag: 'one', serverVersion: '1.12.2' }, [SID, 'bbbb0002'], { reason: 'x' }, async () => {}, pterodactyl, { freezeGroup: async () => ({}) }));
+    assert.deepStrictEqual(waits, { [SID]: 90, bbbb0002: 300 });
+});
+
 test('update: 90 s without the keys, and for a value that is no positive number', async (t) => {
     for (const scheduler of [undefined, {}, { rebootScheduler: {} }, { rebootScheduler: { playerAlerts: {} } }]) {
         config.scheduler = scheduler;

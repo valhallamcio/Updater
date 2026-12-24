@@ -293,7 +293,8 @@ lead, 0 turns it off. Like the rest of that block it is read when the updater st
 
 An update or restore kills an instance that is idle and still not down 90 s after the stop (105 s with
 the second save). `updateStopGraceSeconds` in the same block changes the 90 for all servers,
-`updateStopGraceSecondsByServer` (`{ "<serverId>": seconds }`) for single ones. Reboots and stop-only
+`updateStopGraceSecondsByServer` (`{ "<serverId>": seconds }`) for single ones. Take a key out to
+unset it: a null or empty value in `config.json` keeps the updater from starting. Reboots and stop-only
 jobs use `stopGraceSeconds` (default 120).
 
 ## Schedulers

@@ -257,8 +257,9 @@ const UPDATE_STOP_GRACE_SECONDS = 90;
 /**
  * Seconds an instance gets for its stop in an update or restore before it is killed once idle.
  * config.json, scheduler.rebootScheduler.playerAlerts: updateStopGraceSecondsByServer
- * { serverId: seconds } for single servers, else updateStopGraceSeconds, else 90. A value that is no
- * positive number counts as not set. Reboots and stop-only jobs have their own, stopGraceSeconds.
+ * { serverId: seconds } for single servers, else updateStopGraceSeconds, else 90. 0, a text or an
+ * unknown id is passed over. Do not set null or "": initializer.js then refuses to start.
+ * Reboots and stop-only jobs have their own, stopGraceSeconds.
  */
 function updateStopGraceSeconds(serverId) {
     const alerts = require('../config/config.json').scheduler?.rebootScheduler?.playerAlerts || {};
