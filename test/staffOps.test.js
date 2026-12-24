@@ -1,6 +1,6 @@
 /*
  * Unit tests for the staff commands that send an operation for a player: /give-item, /remove-item,
- * /rescue, /inventory, /quest, /account-reset and /restore-inventory.
+ * /rescue, /inventory, /quest and /account-reset.
  * Run: npm test
  *
  * The rule: the operation reaches the player staff picked, also when somebody else has their old
@@ -60,16 +60,12 @@ function find(docs, filter) {
 }
 
 // How each jar finds the player of an operation. The old ones: bifrost-lib 6354bc2, ServerPlayerOps,
-// ServerInvSnapshots, ServerInvRestore and QuestOps of each tree. The new one: branch ops-by-id, OpTarget.
+// ServerInvSnapshots and QuestOps of each tree. The new one: branch ops-by-id, OpTarget.
 const byId = t => p => Boolean(t.uuid) && p.uuid === t.uuid;
 const byName = t => p => Boolean(t.name) && p.name.toLowerCase() === t.name.toLowerCase();
 const isQuest = type => type.startsWith('quest_') || type === 'account_reset';
 const JARS = {
-    'old 1.7.10 or 1.12.2': (type, t) => {
-        if (isQuest(type)) return online.find(byName(t));
-        if (type === 'restore_inventory') return online.find(byName(t)) || online.find(byId(t));
-        return online.find(p => byId(t)(p) || byName(t)(p));
-    },
+    'old 1.7.10 or 1.12.2': (type, t) => online.find(isQuest(type) ? byName(t) : p => byId(t)(p) || byName(t)(p)),
     'old modern': (type, t) => (isQuest(type) ? online.find(byName(t)) : online.find(byId(t)) || online.find(byName(t))),
     'new': (type, t) => (t.uuid ? online.find(byId(t)) : online.find(byName(t)))
 };
@@ -82,7 +78,7 @@ function execute(op) {
         throw err;
     }
     hits.push([op.type, player.uuid]);
-    return { _id: 'OP1', state: 'completed', result: { data: { player: player.name, given: 1, totalRemoved: 1, removed: [{ slot: 0, id: 'x', removed: 1 }], written: 1, notes: [] } } };
+    return { _id: 'OP1', state: 'completed', result: { data: { player: player.name, given: 1, totalRemoved: 1, removed: [{ slot: 0, id: 'x', removed: 1 }] } } };
 }
 
 beforeEach(() => {
@@ -126,8 +122,6 @@ beforeEach(() => {
         if (snapshot) return { source: 'snapshot', stale: true, snapshot };
         throw Object.assign(new Error('Request failed with status code 404'), { response: { status: 404 } });
     };
-    yggdrasil.listInventorySnapshots = async (server, uuid) => Object.values(snapshots).filter(s => s.uuid === uuid);
-    yggdrasil.getInventorySnapshot = async id => snapshots[id];
 
     // Asked to stop at waiting_player, the wait ends there for somebody offline and not with a timeout.
     const { runOp: runToTheEnd } = yggdrasil;
@@ -179,14 +173,12 @@ const COMMANDS = [
     { name: 'rescue', type: 'teleport', strings: {} },
     { name: 'quest', type: 'quest_complete', strings: { sub: 'complete', questid: '7' } },
     { name: 'quest', type: 'quest_reset', strings: { sub: 'reset' }, after: ['confirm'] },
-    { name: 'account-reset', type: 'account_reset', strings: {} },
-    { name: 'restore-inventory', type: 'restore_inventory', strings: { snapshot: 'snapFirst' }, after: ['confirm'] }
+    { name: 'account-reset', type: 'account_reset', strings: {} }
 ];
 const call = (c, player, presses = []) => run(c.name, { ...c.strings, player, server: 'gtnh' }, [...presses, ...(c.after || [])]);
 
 test('one player has the name and nobody had it before: no question, the reply shows name and id', async () => {
     online = [{ uuid: SOLO, name: 'Solo' }];
-    snapshots.snapFirst.uuid = SOLO;
     for (const c of COMMANDS) {
         hits = [];
         const shown = await call(c, 'solo');
@@ -398,36 +390,4 @@ test('/account-reset: the typed confirmation has to match before anything is loo
     online = [{ uuid: SOLO, name: 'Solo' }];
     assert.match(await run('account-reset', { player: 'Solo', typed: 'Sola', server: 'gtnh' }), /aborted/);
     assert.deepStrictEqual(sent, []);
-});
-
-test('/restore-inventory: id and date of the snapshot are shown, the own one goes out after one confirmation', async () => {
-    online = [{ uuid: SECOND, name: 'Rowan' }, { uuid: FIRST, name: 'Rowan2' }];
-    const shown = await run('restore-inventory', { player: FIRST, server: 'gtnh', snapshot: 'snapFirst' }, ['confirm']);
-    assert.match(shown, new RegExp(`Snapshot of:\\*\\* \\*\\*Rowan\\*\\* .*${FIRST}.*<t:${day(9) / 1000}:f>`));
-    assert.deepStrictEqual(sent, [{
-        type: 'restore_inventory', params: { snapshotId: 'snapFirst', mode: 'replace' }, target: { uuid: FIRST }, flags: { confirm: true }
-    }]);
-    assert.deepStrictEqual(hits, [['restore_inventory', FIRST]]);
-});
-
-test('/restore-inventory: a snapshot of another id with the same name is refused without its own confirmation', async () => {
-    online = [{ uuid: SECOND, name: 'Rowan' }];
-    for (const presses of [[], ['confirm'], ['cancel']]) {
-        const shown = await run('restore-inventory', { player: SECOND, server: 'gtnh', snapshot: 'snapFirst' }, presses);
-        assert.match(shown, /Refused: this snapshot belongs to another player/);
-        assert.match(shown, new RegExp(`Restore to:.*${SECOND}.*Snapshot of:.*${FIRST}`));
-        assert.deepStrictEqual(sent, []);
-    }
-    await run('restore-inventory', { player: SECOND, server: 'gtnh', snapshot: 'snapFirst' }, ['confirm-other']);
-    assert.deepStrictEqual(sent.map(op => [op.target, op.params.snapshotId, op.flags]),
-        [[{ uuid: SECOND }, 'snapFirst', { confirm: true, snapshotOwner: FIRST }]], 'Yggdrasil gets the id staff confirmed');
-});
-
-test('/restore-inventory without a snapshot id lists only the snapshots of the picked id', async () => {
-    online = [{ uuid: SECOND, name: 'Rowan' }];
-    const shown = await run('restore-inventory', { player: SECOND, server: 'gtnh' }, [['pick-snapshot', 'snapSecond'], 'confirm']);
-    assert.match(shown, /2026-12-19 12:00 UTC/);
-    assert.doesNotMatch(shown, /snapFirst/);
-    assert.deepStrictEqual(sent.map(op => op.params.snapshotId), ['snapSecond']);
-    assert.match(await run('restore-inventory', { player: SOLO, server: 'gtnh' }), /No snapshot of/);
 });

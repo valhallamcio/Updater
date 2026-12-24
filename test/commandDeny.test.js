@@ -14,7 +14,7 @@ const interactionCreate = require('../discord/events/interactionCreate');
 const DENIED = '232516503348445184';
 const OTHER = '293835384691884042';
 const MODERATE_NAMES = ['account-reset', 'creativeok', 'execute', 'give-item', 'inventory', 'investigate',
-    'quest', 'remove-item', 'rescue', 'restore-inventory', 'schedule-execute', 'schedule-player'];
+    'quest', 'remove-item', 'rescue', 'schedule-execute', 'schedule-player'];
 
 function load(name) {
     return require('../discord/commands/' + name);
