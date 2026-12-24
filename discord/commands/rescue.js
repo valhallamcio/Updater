@@ -48,22 +48,24 @@ module.exports = {
                 type: 'teleport',
                 params: { mode: 'spawn' },
                 target: { uuid: player.uuid }
-            }, 12000);
+            }, 12000, [...yggdrasil.TERMINAL_OP_STATES, 'waiting_player']);
             if (doc.state === 'completed') {
                 await interaction.editReply({
                     content: `🛟 ${who} teleported to spawn on **${server}**.`,
+                    embeds: await inventoryEmbeds(server, player)
+                });
+            } else if (doc.state === 'waiting_player') {
+                // show the newest (stale) snapshot alongside
+                await interaction.editReply({
+                    content: `🛟 ${who} is offline: rescue queued, runs at the next login on **${server}** within 7 days (op \`${doc._id}\`). Do not send it again.`,
                     embeds: await inventoryEmbeds(server, player)
                 });
             } else {
                 await interaction.editReply(`Rescue of ${who} ${doc.state}: ${doc.result?.error ?? 'see /ops'}`);
             }
         } catch (err) {
-            if (String(err.message).includes('not terminal')) {
-                // parked as waiting_player — show the newest (stale) snapshot alongside
-                await interaction.editReply({
-                    content: `🛟 ${who} is offline — rescue armed, fires the moment they join **${server}**.`,
-                    embeds: await inventoryEmbeds(server, player)
-                });
+            if (err.opId) {
+                await interaction.editReply(`⏳ No answer from **${server}** yet. The rescue of ${who} is queued and can still run (op \`${err.opId}\`). Do not send it again.`);
                 return;
             }
             await interaction.editReply(`❌ Rescue of ${who}: ${err.response?.data?.error?.message ?? err.message}`);

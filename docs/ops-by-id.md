@@ -66,6 +66,12 @@ within the 7 days, on an old jar. The text shows when the player was last seen. 
 owner for about five weeks (not tested here), so for a player seen in the last month nobody else can have it yet.
 With new jars on every server the id decides here too, and the click can go.
 
+## /give-item and /rescue for somebody offline
+
+The operation waits for the id up to 7 days. The reply says that it is queued and runs at the next login, with
+the id of the operation, and not to send it again: a second /give-item gives twice. The same when the server
+does not answer in time, because the operation exists by then.
+
 ## /restore-inventory
 
 It shows the id and the date of the snapshot. Without `snapshot` staff pick from the snapshots of the player's

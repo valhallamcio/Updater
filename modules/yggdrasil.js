@@ -233,13 +233,13 @@ function waitOp(opId, timeoutMs = 30000, until = TERMINAL_OP_STATES) {
 }
 
 /**
- * Creates an op and waits for it to reach a terminal state (completed/failed/expired/cancelled).
- * @returns {object} the terminal op doc.
+ * Creates an op and waits for it to reach one of the `until` states (the terminal ones by default).
+ * @returns {object} the op doc in that state. A rejection with an `opId` is a timeout: the op exists and can still run.
  */
-async function runOp(server, op, timeoutMs = 30000) {
+async function runOp(server, op, timeoutMs = 30000, until = TERMINAL_OP_STATES) {
     const { op: created } = await createOp(server, op);
-    if (TERMINAL_OP_STATES.includes(created.state)) return created;
-    return waitOp(created._id, timeoutMs);
+    if (until.includes(created.state)) return created;
+    return waitOp(created._id, timeoutMs, until);
 }
 
 /**

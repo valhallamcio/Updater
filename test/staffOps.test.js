@@ -15,6 +15,8 @@ const mongo = require('../modules/mongo');
 const yggdrasil = require('../modules/yggdrasil');
 const { uuidToMongoBase64 } = require('../modules/uuidUtils');
 
+const { runOp, apiClient } = yggdrasil;
+
 const command = name => require(`../discord/commands/${name}`);
 
 // Rowan gave the name up and is Rowan2 now. The second account has it today.
@@ -107,7 +109,15 @@ beforeEach(() => {
         snapFirst: { _id: 'snapFirst', uuid: FIRST, name: 'Rowan', reason: 'logout', dim: '0', items: [{ slot: 0, id: 'x', count: 1 }], takenAt: day(9).toISOString() },
         snapSecond: { _id: 'snapSecond', uuid: SECOND, name: 'Rowan', reason: 'logout', dim: '0', items: [], takenAt: day(19).toISOString() }
     };
-    yggdrasil.runOp = async (server, op) => { sent.push(op); return execute(op); };
+    yggdrasil.runOp = async (server, op, timeoutMs, until = yggdrasil.TERMINAL_OP_STATES) => {
+        sent.push(op);
+        try {
+            return execute(op);
+        } catch (err) {
+            if (until.includes('waiting_player')) return { _id: err.opId, state: 'waiting_player', result: null };
+            throw err;
+        }
+    };
     yggdrasil.createOp = async (server, op) => {
         sent.push(op);
         try { execute(op); } catch { /* it waits for the login */ }
@@ -319,6 +329,53 @@ test('an unknown name, an unknown id, a cancel and a failed lookup send nothing'
 test('a dot in the typed name is a dot', async () => {
     await run('give-item', { id: 'x', player: 'Sol.', server: 'gtnh' });
     assert.deepStrictEqual(sent, []);
+});
+
+test('/give-item and /rescue for somebody offline: queued with its id and no error text', async () => {
+    for (const c of COMMANDS.filter(x => x.name === 'give-item' || x.name === 'rescue')) {
+        sent = [];
+        const shown = await call(c, 'Solo');
+        assert.strictEqual(sent.length, 1, c.name);
+        assert.match(shown, new RegExp(`${SOLO}.*is offline: .*queued, runs at the next login on .*gtnh.*op .OP1.*Do not send it again`), c.name);
+        assert.doesNotMatch(shown, /❌|not in completed|waiting_player/, c.name);
+    }
+});
+
+test('/give-item and /rescue without an answer in time: the operation can still run, so no error text either', async () => {
+    yggdrasil.runOp = async () => { throw Object.assign(new Error('op OP1 not in completed after 15000ms'), { opId: 'OP1' }); };
+    for (const c of COMMANDS.filter(x => x.name === 'give-item' || x.name === 'rescue')) {
+        const shown = await call(c, 'Solo');
+        assert.match(shown, /can still run \(op .OP1.\). Do not send it again/, c.name);
+        assert.doesNotMatch(shown, /❌|not in completed/, c.name);
+    }
+    yggdrasil.runOp = async () => { throw new Error('connect ECONNREFUSED'); };
+    for (const c of COMMANDS.filter(x => x.name === 'give-item' || x.name === 'rescue')) {
+        assert.match(await call(c, 'Solo'), /❌.*connect ECONNREFUSED/, `${c.name}: never created, that is an error`);
+    }
+});
+
+test('runOp stops at waiting_player only when it is asked to', async t => {
+    const { post } = apiClient;
+    const { getOp } = yggdrasil;
+    t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+    try {
+        yggdrasil.getOp = async () => ({ _id: 'OP1', state: 'waiting_player' });
+        for (const state of ['waiting_player', 'dispatched']) {
+            apiClient.post = async () => ({ data: { data: { op: { _id: 'OP1', state }, replayed: false } } });
+            const asked = runOp('gtnh', {}, 15000, ['completed', 'waiting_player']);
+            await new Promise(setImmediate);
+            t.mock.timers.tick(5000);
+            assert.strictEqual((await asked).state, 'waiting_player', state);
+
+            const plain = assert.rejects(runOp('gtnh', {}, 15000), err => err.opId === 'OP1');
+            await new Promise(setImmediate);
+            t.mock.timers.tick(15000);
+            await plain;
+        }
+    } finally {
+        apiClient.post = post;
+        yggdrasil.getOp = getOp;
+    }
 });
 
 test('/remove-item: the dry run and the apply name the same id', async () => {

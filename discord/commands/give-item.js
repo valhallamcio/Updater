@@ -89,7 +89,7 @@ module.exports = {
                 type: 'give_item',
                 params,
                 target: { uuid: player.uuid }
-            }, 15000);
+            }, 15000, [...yggdrasil.TERMINAL_OP_STATES, 'waiting_player']);
             const res = doc.result?.data;
             if (doc.state === 'completed') {
                 await interaction.editReply({
@@ -97,13 +97,14 @@ module.exports = {
                         .setTitle(`Gave ${res?.given ?? '?'}× ${params.id} to ${player.name}`)
                         .setDescription([who, res?.full ? '⚠️ Inventory filled up — gave a partial amount.' : null].filter(Boolean).join('\n'))]
                 });
+            } else if (doc.state === 'waiting_player') {
+                await interaction.editReply(`📬 ${who} is offline: queued, runs at the next login on **${server}** within 7 days (op \`${doc._id}\`). Do not send it again, each one gives the items.`);
             } else {
                 await interaction.editReply(`Give to ${who} ${doc.state}: ${doc.result?.error ?? 'see /ops'}`);
             }
         } catch (err) {
-            // runOp times out while the op is parked waiting_player — that's the queued case
-            if (String(err.message).includes('not terminal')) {
-                await interaction.editReply(`📬 ${who} is offline — queued, delivers on their next login.`);
+            if (err.opId) {
+                await interaction.editReply(`⏳ No answer from **${server}** yet. The give to ${who} is queued and can still run (op \`${err.opId}\`). Do not send it again, each one gives the items.`);
                 return;
             }
             await interaction.editReply(`❌ Give to ${who}: ${err.response?.data?.error?.message ?? err.message}`);
