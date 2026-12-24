@@ -49,16 +49,26 @@ the earlier holder and the new holder of a name online. No server ran.
 Yggdrasil (main, c205ebb) takes an id alone everywhere: a waiting operation wakes on the id (or the name, when it
 has one), and the dry-run check compares the ids.
 
+### /account-reset: always a button
+
+It cannot be undone, so nothing goes out before a button that stands beside the name, the id, last seen and what
+is reset. That is so for one clear hit who is online too, and after the pick between two holders. The server is
+asked after the button, so the name is fresh. The other commands got no extra click.
+
 ### Quest operations and the account reset: the name counts
 
 Right before one of them goes out, VU asks the server for the inventory of the id. The answer of an online
 player has the id and the name the server knows them by, and that name is sent. No such answer means offline,
-or no link. Then it depends on the name of the last login, the one that would be sent:
+or no link, or a server that said nothing for 8 s. The last two read "No answer from the server". Then it
+depends on the name of the last login, the one that would be sent:
 
 |The name|What happens|
 |--|--|
 |nobody else has or had it|one more click. The text says that it runs at the next login and finds the player by the name. It waits up to 7 days|
 |somebody else has or had it, or the lookup failed|refused, nothing is sent|
+
+For /account-reset the text names the quests and the inventory. With Yggdrasil main (c205ebb) both can hit the
+other account, from 82ec1aa on only the quests.
 
 What is left: the player changed the name since the last login, another account took it, and that one joins
 within the 7 days, on an old jar. The text shows when the player was last seen. Mojang keeps a name for its last

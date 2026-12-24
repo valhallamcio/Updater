@@ -15,6 +15,8 @@ const PLAYER_FIELDS = { _id: 0, uuid: 1, username: 1, last_activity: 1, last_see
 // Chat rows in bifrost.logs carry the player's id since this day.
 const CHAT_IDS_SINCE = new Date('2026-11-28T00:00:00Z');
 const CHAT_LOOKUP_MS = 3000;
+// Yggdrasil waits this long for a server, then it answers from the newest snapshot.
+const LIVE_WAIT_MS = 8000;
 
 /** The newest date on a player doc, or null. `last_activity` and `last_seen` are missing on old docs. */
 function lastSeenOf(doc) {
@@ -90,21 +92,27 @@ async function findPlayers(typed) {
 }
 
 /**
- * The name the server has for an id right now, or null when that player is not online there.
+ * The name the server has for an id right now.
  * @param {string} server Server tag or id.
  * @param {string} uuid Dashed id, lower case.
+ * @returns {Promise<{name: string|null, answered: boolean}>} `name` is null when that player is not
+ *   online there, or when `answered` is false: the server has no link or said nothing in time.
  */
 async function onlineName(server, uuid) {
-    let data;
+    const asked = Date.now();
+    let data = null;
     try {
         data = await yggdrasil.getPlayerInventory(server, uuid);
     } catch (err) {
-        if (err.response?.status === 404) return null;
-        throw err;
+        if (err.response?.status !== 404) throw err;
     }
-    // Read from the player file of somebody offline, the answer is "live" too. It has no id and no name.
-    const inventory = data?.source === 'live' ? data.inventory : null;
-    return String(inventory?.uuid).toLowerCase() === uuid && inventory.name ? inventory.name : null;
+    if (data?.source === 'live') {
+        // Read from the player file of somebody offline, the answer is "live" too. It has no id and no name.
+        const { inventory } = data;
+        return { name: String(inventory?.uuid).toLowerCase() === uuid && inventory.name ? inventory.name : null, answered: true };
+    }
+    const inTime = Date.now() - asked < LIVE_WAIT_MS;
+    return { name: null, answered: inTime && await yggdrasil.getLinkSession(server) !== null };
 }
 
 /** Whether a player is the only one who has or had their name, as far as findPlayers can know. */

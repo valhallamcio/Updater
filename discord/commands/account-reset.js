@@ -4,9 +4,9 @@
  * -----
  * Full account reset via the biforesting compound op (v2 phase 7): snapshot -> quest
  * reset -> claims transfer/release -> team reset -> inventory clear, one checkpointed
- * chain. Dangerous tier: staff must TYPE THE PLAYER NAME (or the id) to confirm. Live
- * per-child progress via the ops WS events; a failed chain names its checkpoint and can
- * be resumed with the button (fresh child, completed steps stay done).
+ * chain. Dangerous tier: staff must TYPE THE PLAYER NAME (or the id), then see who that is
+ * and press a button. Live per-child progress via the ops WS events; a failed chain names its
+ * checkpoint and can be resumed with the button (fresh child, completed steps stay done).
  * The children take the target of the chain, and the jars of today find the player of
  * quest_reset by name alone. So a chain carries the id and the name the server has for it.
  * Waiting for a login by name takes one more click.
@@ -26,7 +26,7 @@ const yggdrasil = require('../../modules/yggdrasil');
 const sessionLogger = require('../../modules/sessionLogger');
 const { label: playerLabel } = require('../../modules/playerTarget');
 const { isValidUuid } = require('../../modules/uuidUtils');
-const { pickPlayer, namedTarget } = require('./util/pickPlayer');
+const { pickPlayer, namedTarget, describe } = require('./util/pickPlayer');
 
 const CHAIN = ['inspect_inventory (snapshot)', 'quest_reset (ALL)', 'claims', 'team_reset', 'inventory_clear'];
 
@@ -43,6 +43,43 @@ function progressEmbed(player, server, children, state) {
         .setColor(color)
         .setTitle(`Account reset — ${player.name} on ${server} (${state})`)
         .setDescription([playerLabel(player), ...lines].join('\n'));
+}
+
+/** Shows who is reset and what goes. True after the button, the one step here that names the id. */
+async function confirmReset(interaction, player, server, claims, holdTeam) {
+    const embed = new EmbedBuilder()
+        .setColor(0xe74c3c)
+        .setTitle(`Reset the account of ${player.name} on ${server}?`)
+        .setDescription([
+            describe(player),
+            'This resets:',
+            '- **ALL quests**. No undo (progress isn\'t snapshotted)',
+            '- **the whole inventory** with armor, offhand and ender chest. A snapshot is taken first',
+            `- the claims, ${claims === 'release' ? 'released' : `moved to the hold team ${holdTeam || 'valhallamc'}`}`,
+            '- the team'
+        ].join('\n'));
+    const msg = await interaction.editReply({
+        embeds: [embed],
+        components: [new ActionRowBuilder().addComponents(
+            new ButtonBuilder().setCustomId('confirm').setLabel('Reset this account').setStyle(ButtonStyle.Danger),
+            new ButtonBuilder().setCustomId('cancel').setLabel('Cancel').setStyle(ButtonStyle.Secondary))]
+    });
+    let press;
+    try {
+        press = await msg.awaitMessageComponent({
+            filter: i => i.user.id === interaction.user.id,
+            time: 120000
+        });
+    } catch {
+        await interaction.editReply({ content: 'Nobody confirmed. Nothing was sent.', components: [] });
+        return false;
+    }
+    if (press.customId !== 'confirm') {
+        await press.update({ content: 'Cancelled. Nothing was sent.', components: [] });
+        return false;
+    }
+    await press.update({ components: [] });
+    return true;
 }
 
 async function watchChain(interaction, opId, player, server) {
@@ -148,7 +185,8 @@ module.exports = {
 
         const player = await pickPlayer(submitted, wanted);
         if (!player) return;
-        const target = await namedTarget(submitted, server, player, p => submitted.editReply(p));
+        if (!await confirmReset(submitted, player, server, claims, holdTeam)) return;
+        const target = await namedTarget(submitted, server, player, p => submitted.editReply(p), 'the reset of the quests and of the inventory');
         if (!target) return;
 
         const params = {};
@@ -160,7 +198,7 @@ module.exports = {
                 type: 'account_reset',
                 params,
                 target,
-                // dangerous tier needs the server-side confirm flag — the type-the-name modal confirmed
+                // dangerous tier needs the server-side confirm flag — the button confirmed
                 flags: { confirm: true }
             });
         } catch (err) {

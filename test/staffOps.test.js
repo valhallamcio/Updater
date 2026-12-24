@@ -13,6 +13,7 @@ const assert = require('node:assert');
 const { Binary } = require('mongodb');
 const mongo = require('../modules/mongo');
 const yggdrasil = require('../modules/yggdrasil');
+const { lastSeenOf } = require('../modules/playerTarget');
 const { uuidToMongoBase64 } = require('../modules/uuidUtils');
 
 const { runOp, apiClient } = yggdrasil;
@@ -29,7 +30,7 @@ const MOVED = '66666666-6666-4666-8666-666666666666';
 const CHATTY = '77777777-7777-4777-8777-777777777777';
 
 const day = d => new Date(`2026-12-${String(d).padStart(2, '0')}T12:00:00Z`);
-const seen = (uuid, username, d) => ({ uuid, username, last_seen: { gtnh: day(d) }, last_activity: day(d) });
+const seen = (uuid, username, d) => ({ uuid, username, first_seen: { gtnh: new Date('2026-05-01') }, last_seen: { gtnh: day(d) }, last_activity: day(d) });
 const legacy = (uuid, username) => ({ uuid: new Binary(Buffer.from(uuidToMongoBase64(uuid), 'base64'), 3), username });
 
 let stores;    // the fake Mongo: 'db.collection' -> docs
@@ -113,6 +114,7 @@ beforeEach(() => {
     };
     yggdrasil.getOp = async () => ({ _id: 'OP1', state: 'completed', children: [] });
     yggdrasil.listOps = async () => [];
+    yggdrasil.getLinkSession = async () => ({ sessionId: 's1' });
     // The endpoint sends its own inspect_inventory, by id when it gets an id. Offline: the newest snapshot.
     yggdrasil.getPlayerInventory = async (server, player) => {
         const target = /^[0-9a-f-]{36}$/.test(player) ? { uuid: player } : { name: player };
@@ -134,10 +136,12 @@ beforeEach(() => {
 /**
  * Runs a command as staff. `presses` are the answers to its menus and buttons in order: a custom id, or
  * [custom id, value]. With none left the wait times out, as after two minutes without a click.
+ * With `by` somebody else presses.
  */
-async function run(name, strings, presses = []) {
+async function run(name, strings, presses = [], by = 'staff') {
     const left = [...presses];
     const log = [];
+    const endless = [];
     const show = payload => {
         const parts = isString(payload) ? { content: payload } : payload;
         log.push(JSON.stringify({
@@ -146,10 +150,14 @@ async function run(name, strings, presses = []) {
             components: (parts.components || []).map(c => c.toJSON())
         }));
         return {
-            async awaitMessageComponent() {
-                if (left.length === 0) throw new Error('time');
-                const [customId, ...values] = [].concat(left.shift());
-                return { customId, values, user: { id: 'staff' }, update: async p => { show(p); } };
+            async awaitMessageComponent({ filter, time }) {
+                if (!(time > 0 && time <= 300000)) endless.push(parts);
+                while (left.length > 0) {
+                    const [customId, ...values] = [].concat(left.shift());
+                    const press = { customId, values, user: { id: by }, update: async p => { show(p); } };
+                    if (!filter || filter(press)) return press;
+                }
+                throw new Error('time');
             }
         };
     };
@@ -164,6 +172,7 @@ async function run(name, strings, presses = []) {
         awaitModalSubmit: async () => ({ ...interaction, fields: { getTextInputValue: () => strings.typed ?? strings.player } })
     };
     await command(name).execute(interaction);
+    assert.deepStrictEqual(endless, [], `${name}: every menu and button runs out`);
     return log.join('\n');
 }
 
@@ -173,7 +182,7 @@ const COMMANDS = [
     { name: 'rescue', type: 'teleport', strings: {} },
     { name: 'quest', type: 'quest_complete', strings: { sub: 'complete', questid: '7' } },
     { name: 'quest', type: 'quest_reset', strings: { sub: 'reset' }, after: ['confirm'] },
-    { name: 'account-reset', type: 'account_reset', strings: {} }
+    { name: 'account-reset', type: 'account_reset', strings: {}, after: ['confirm'] }
 ];
 const call = (c, player, presses = []) => run(c.name, { ...c.strings, player, server: 'gtnh' }, [...presses, ...(c.after || [])]);
 
@@ -227,13 +236,64 @@ for (const name of Object.keys(JARS)) {
     });
 }
 
-test('quest operations and the account reset carry the name the server has for the id, not the typed one', async () => {
+const changes = () => sent.filter(op => !op.flags?.dryRun);
+
+test('a menu or button of somebody else counts for nothing', async () => {
     online = [{ uuid: SECOND, name: 'Rowan' }, { uuid: FIRST, name: 'Rowan2' }];
+    for (const c of COMMANDS) {
+        await run(c.name, { ...c.strings, player: 'Rowan', server: 'gtnh' }, [['pick-player', FIRST], ...(c.after || [])], 'other');
+        assert.deepStrictEqual(sent, [], `${c.type}: the menu`);
+    }
+    for (const c of COMMANDS.filter(x => x.after)) {
+        await run(c.name, { ...c.strings, player: FIRST, server: 'gtnh' }, c.after, 'other');
+        assert.deepStrictEqual(changes(), [], `${c.type}: the confirmation`);
+    }
+    online = [];
+    await run('quest', { sub: 'complete', questid: '7', player: 'Solo', server: 'gtnh' }, ['queue'], 'other');
+    assert.deepStrictEqual(changes(), [], 'the question for somebody offline');
+});
+
+test('/quest reset, /account-reset and /remove-item change nothing before their button, also for one clear hit who is online', async () => {
+    online = [{ uuid: SOLO, name: 'Solo' }];
+    for (const c of COMMANDS.filter(x => x.after)) {
+        for (const presses of [[], ['cancel']]) {
+            await run(c.name, { ...c.strings, player: 'Solo', server: 'gtnh' }, presses);
+            assert.deepStrictEqual(changes(), [], `${c.type} ${presses}`);
+        }
+    }
+});
+
+test('/account-reset: the button comes with name, id, last seen and what is reset, also after the pick', async () => {
+    online = [{ uuid: SOLO, name: 'Solo' }, { uuid: FIRST, name: 'Rowan2' }];
+    for (const [player, picks, name, uuid, d] of [['solo', [], 'Solo', SOLO, 21], ['Rowan', [['pick-player', FIRST]], 'Rowan2', FIRST, 10]]) {
+        sent = [];
+        const shown = await run('account-reset', { player, server: 'gtnh' }, picks);
+        assert.match(shown, new RegExp(`Reset the account of ${name} on gtnh.*${name}.*${uuid}.*last seen <t:${day(d) / 1000}:R>.*ALL quests.*whole inventory.*claims.*team.*"confirm"`));
+        assert.match(shown, /Nobody confirmed. Nothing was sent/);
+        assert.deepStrictEqual(sent, []);
+        await run('account-reset', { player, server: 'gtnh' }, [...picks, 'confirm']);
+        assert.deepStrictEqual(sent.map(op => op.target), [{ uuid, name }]);
+    }
+});
+
+test('/account-reset: the button says where the claims go', async () => {
+    const claims = strings => run('account-reset', { player: 'Solo', server: 'gtnh', ...strings });
+    assert.match(await claims({}), /claims, moved to the hold team valhallamc/);
+    assert.match(await claims({ holdteam: 'staff' }), /claims, moved to the hold team staff/);
+    assert.match(await claims({ claims: 'release' }), /claims, released/);
+});
+
+test('quest operations and the account reset carry the name the server has for the id, not the typed one or the last login\'s', async () => {
+    online = [{ uuid: SECOND, name: 'Rowan' }, { uuid: FIRST, name: 'Rowan3' }];
+    const asked = [];
+    const { getPlayerInventory } = yggdrasil;
+    yggdrasil.getPlayerInventory = async (server, player) => { asked.push(player); return getPlayerInventory(server, player); };
     for (const c of COMMANDS.filter(x => isQuest(x.type))) {
         sent = [];
         await call(c, FIRST);
-        assert.deepStrictEqual(sent.map(op => op.target), [{ uuid: FIRST, name: 'Rowan2' }], c.type);
+        assert.deepStrictEqual(sent.map(op => op.target), [{ uuid: FIRST, name: 'Rowan3' }], c.type);
     }
+    assert.deepStrictEqual([...new Set(asked)], [FIRST], 'the server is asked for the id');
 });
 
 const byNameOnly = COMMANDS.filter(c => isQuest(c.type));
@@ -243,7 +303,7 @@ test('quest operations and the account reset for somebody offline: one more clic
         for (const [last, count] of [[[], 0], [['cancel'], 0], [['queue'], 1]]) {
             sent = [];
             const shown = await run(c.name, { ...c.strings, player: 'Solo', server: 'gtnh' }, [...(c.after || []), ...last]);
-            assert.match(shown, new RegExp(`Solo.*${SOLO}.*not online on .*gtnh.*last seen <t:${day(21) / 1000}:R>.*runs at the next login.*finds the player by the name \\*\\*Solo\\*\\*, not by the id`), c.type);
+            assert.match(shown, new RegExp(`Solo.*${SOLO}.*last seen <t:${day(21) / 1000}:R>.*not online on .*gtnh.*runs at the next login.*finds the player by the name \\*\\*Solo\\*\\*, not by the id`), c.type);
             assert.deepStrictEqual(sent.map(op => op.target), Array(count).fill({ uuid: SOLO, name: 'Solo' }), `${c.type} ${last}`);
             if (!count) assert.match(shown, /Nothing was sent/);
         }
@@ -257,6 +317,51 @@ test('quest operations and the account reset for somebody offline are refused wh
             const shown = await call(c, player, []);
             assert.match(shown, /somebody else has or had this name. Nothing was sent/, c.type);
             assert.doesNotMatch(shown, /"queue"/, c.type);
+        }
+    }
+    assert.deepStrictEqual(sent, []);
+});
+
+test('/account-reset for somebody offline: the text names the inventory beside the quests', async () => {
+    const both = /the reset of the quests and of the inventory finds the player by the name/;
+    assert.match(await run('account-reset', { player: 'Solo', server: 'gtnh' }, ['confirm']), both);
+    assert.match(await run('account-reset', { player: SECOND, server: 'gtnh' }, ['confirm']), both, 'and in the refusal');
+});
+
+test('no link and no answer in time are not "not online"', async t => {
+    const { getPlayerInventory } = yggdrasil;
+    t.mock.timers.enable({ apis: ['Date'], now: day(24) });
+    const silent = [
+        ['no link', () => { yggdrasil.getLinkSession = async () => null; }],
+        ['8 s without an answer', () => {
+            yggdrasil.getLinkSession = async () => ({ sessionId: 's1' });
+            yggdrasil.getPlayerInventory = async (...args) => { t.mock.timers.tick(8000); return getPlayerInventory(...args); };
+        }]
+    ];
+    for (const [why, set] of silent) {
+        set();
+        for (const c of byNameOnly) {
+            sent = [];
+            const asked = await call(c, 'Solo');
+            assert.match(asked, /No answer from the server \*\*gtnh\*\* about .*runs once the server answers and the player is online/, `${c.type}: ${why}`);
+            const refused = await call(c, SECOND);
+            assert.match(refused, /No answer from the server \*\*gtnh\*\* about .*somebody else has or had this name. Nothing was sent/, `${c.type}: ${why}`);
+            assert.doesNotMatch(asked + refused, /is not online/, `${c.type}: ${why}`);
+            assert.deepStrictEqual(sent, []);
+        }
+    }
+});
+
+test('an online check that fails sends nothing and offers no waiting', async () => {
+    const broken = async () => { throw Object.assign(new Error('Request failed with status code 500'), { response: { status: 500 } }); };
+    const { getPlayerInventory } = yggdrasil;
+    for (const [inventory, link] of [[broken, yggdrasil.getLinkSession], [getPlayerInventory, broken]]) {
+        yggdrasil.getPlayerInventory = inventory;
+        yggdrasil.getLinkSession = link;
+        for (const c of byNameOnly) {
+            const shown = await run(c.name, { ...c.strings, player: 'Solo', server: 'gtnh' }, [...(c.after || []), 'queue']);
+            assert.match(shown, /Could not check .*status code 500.*Nothing was sent/, c.type);
+            assert.doesNotMatch(shown, /"queue"|is not online/, c.type);
         }
     }
     assert.deepStrictEqual(sent, []);
@@ -285,6 +390,23 @@ test('a name that was given up and that nobody has now: the player is shown and 
 test('a name from the chat rows alone: found in its exact spelling', async () => {
     assert.match(await run('give-item', { id: 'x', player: 'Chatty', server: 'gtnh' }), new RegExp(`Quiet.*${CHATTY}`));
     assert.deepStrictEqual(sent, []);
+});
+
+test('chat rows: the first and the last holder are both found, rows without an id are passed over', async () => {
+    stores['bifrost.logs'] = [
+        { username: 'Chatty', timestamp: day(1) }, { username: 'Chatty', uuid: CHATTY, timestamp: day(3) },
+        { username: 'Chatty', uuid: MOVED, timestamp: day(8) }, { username: 'Chatty', uuid: null, timestamp: day(9) }
+    ];
+    const shown = await run('give-item', { id: 'x', player: 'Chatty', server: 'gtnh' });
+    assert.match(shown, new RegExp(CHATTY));
+    assert.match(shown, new RegExp(MOVED));
+});
+
+test('last seen is the newest date on the doc, whatever field has it', () => {
+    const doc = { last_activity: day(2), last_seen: { a: day(3), b: day(5) }, leave_dates: { a: day(4) }, first_seen: { a: day(1) } };
+    assert.deepStrictEqual(lastSeenOf(doc), day(5));
+    assert.deepStrictEqual(lastSeenOf({ ...doc, leave_dates: { a: day(6) } }), day(6));
+    assert.strictEqual(lastSeenOf({}), null);
 });
 
 test('chat rows that cannot be read hold nothing up', async () => {

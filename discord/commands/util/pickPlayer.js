@@ -18,9 +18,14 @@ const sessionLogger = require('../../../modules/sessionLogger');
 
 const PICK_MS = 120000;
 
+/** Name, id and last seen for a question to staff. */
+function describe(player) {
+    const seen = player.lastSeen ? `<t:${Math.floor(player.lastSeen.getTime() / 1000)}:R>` : 'unknown';
+    return `${playerTarget.label(player)}, last seen ${seen}`;
+}
+
 function candidateLine(c) {
-    const seen = c.lastSeen ? `<t:${Math.floor(c.lastSeen.getTime() / 1000)}:R>` : 'unknown';
-    return `${playerTarget.label(c)}, last seen ${seen}, ${c.holdsName ? 'has this name now' : 'had this name earlier'}`;
+    return `${describe(c)}, ${c.holdsName ? 'has this name now' : 'had this name earlier'}`;
 }
 
 function candidateOption(c) {
@@ -32,7 +37,7 @@ function candidateOption(c) {
  * The player a staff command acts on.
  * @param {object} interaction A deferred interaction.
  * @param {string} typed What staff typed: a name or an id.
- * @returns {Promise<{uuid: string, name: string}|null>} Null when nothing may be sent. The reply says why.
+ * @returns {Promise<{uuid: string, name: string, lastSeen: Date|null}|null>} Null when nothing may be sent. The reply says why.
  */
 async function pickPlayer(interaction, typed) {
     let found;
@@ -96,29 +101,35 @@ async function pickPlayer(interaction, typed) {
  * @param {string} server Server tag or id.
  * @param {{uuid: string, name: string, lastSeen: Date|null}} player From pickPlayer.
  * @param {function} send Shows a payload and gives the message back (editReply or followUp).
+ * @param {string} [what] What goes by the name, for the texts.
  * @returns {Promise<{uuid: string, name: string}|null>} Null when nothing may be sent. The reply says why.
  */
-async function namedTarget(interaction, server, player, send) {
+async function namedTarget(interaction, server, player, send, what = 'this operation') {
     const who = playerTarget.label(player);
+    let answered;
     let alone;
     try {
-        const name = await playerTarget.onlineName(server, player.uuid);
-        if (name) return { uuid: player.uuid, name };
+        const online = await playerTarget.onlineName(server, player.uuid);
+        if (online.name) return { uuid: player.uuid, name: online.name };
+        ({ answered } = online);
         alone = await playerTarget.holdsNameAlone(player);
     } catch (err) {
         await send(`❌ Could not check ${who} on **${server}** (${err.response?.data?.error?.message ?? err.message}). Nothing was sent.`);
         return null;
     }
     if (!alone) {
-        await send(`❌ ${who} is not online on **${server}**, and somebody else has or had this name. Nothing was sent. On the jars of today this operation finds its player by the name, so it can only go out while this player is online.`);
+        const state = answered ? `${who} is not online on **${server}**` : `No answer from the server **${server}** about ${who}`;
+        await send(`❌ ${state}, and somebody else has or had this name. Nothing was sent. On the jars of today ${what} finds the player by the name, so it can only go out while this player is online.`);
         return null;
     }
 
-    const seen = player.lastSeen ? `, last seen <t:${Math.floor(player.lastSeen.getTime() / 1000)}:R>` : '';
+    const state = answered
+        ? `${describe(player)}, is not online on **${server}**. It can wait up to 7 days and runs at the next login.`
+        : `No answer from the server **${server}** about ${describe(player)}. It can wait up to 7 days and runs once the server answers and the player is online.`;
     const msg = await send({
-        content: `⚠️ ${who} is not online on **${server}**${seen}. It can wait up to 7 days and runs at the next login. On the jars of today it then finds the player by the name **${player.name}**, not by the id.`,
+        content: `⚠️ ${state} On the jars of today ${what} finds the player by the name **${player.name}**, not by the id.`,
         components: [new ActionRowBuilder().addComponents(
-            new ButtonBuilder().setCustomId('queue').setLabel('Run it at the next login').setStyle(ButtonStyle.Danger),
+            new ButtonBuilder().setCustomId('queue').setLabel(answered ? 'Run it at the next login' : 'Let it wait').setStyle(ButtonStyle.Danger),
             new ButtonBuilder().setCustomId('cancel').setLabel('Cancel').setStyle(ButtonStyle.Secondary))]
     });
     let press;
@@ -135,8 +146,8 @@ async function namedTarget(interaction, server, player, send) {
         await press.update({ content: 'Cancelled. Nothing was sent.', components: [] });
         return null;
     }
-    await press.update({ content: `Goes out for the next login of ${who} on **${server}**.`, components: [] });
+    await press.update({ content: `Goes out and waits for ${who} on **${server}**.`, components: [] });
     return { uuid: player.uuid, name: player.name };
 }
 
-module.exports = { pickPlayer, namedTarget };
+module.exports = { pickPlayer, namedTarget, describe };
