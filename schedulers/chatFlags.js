@@ -26,6 +26,12 @@
  * console does not strip a leading slash, so the commands go without one. Every command
  * ends with `--by <clicker>`, and Bifrost takes that as the staff name.
  *
+ * Warn opens a reason box first, and the box decides the flag. Bifrost's `warn` shows an
+ * online player the reason and the staff name, and files the record for anybody. The claim
+ * adds the warning to `blockAt`, where the proxy counts a player's blocks, so the next one
+ * mutes. On a warned card the filter's own warning is in there already, so Warn again adds
+ * nothing.
+ *
  * A staff /unmute in game or on the Bifrost console closes the open muted flag on the proxy
  * side, with `decidedIn: 'game'`. The next pass takes the buttons off that card once.
  *
@@ -38,7 +44,10 @@ const {
     ButtonBuilder,
     ButtonStyle,
     EmbedBuilder,
+    ModalBuilder,
     PermissionFlagsBits,
+    TextInputBuilder,
+    TextInputStyle,
     escapeMarkdown
 } = require('discord.js');
 const mongo = require('../modules/mongo');
@@ -52,6 +61,10 @@ const BATCH = 10;
 const SYNC_BATCH = 50;
 const COLOUR = { muted: 0xe74c3c, warned: 0xf1c40f, review: 0xe67e22, decided: 0x95a5a6 };
 const NO_MENTIONS = { parse: [] };
+const NOT_STAFF = '❌ Chat flags are for staff to decide.';
+// The one text input in the reason box.
+const REASON_FIELD = 'reason';
+const REASON_MAX = 200;
 
 // The buttons on each kind of card (see `cardKind`), one array per row, in the order staff
 // see them. Discord takes five buttons on a row. Bifrost replaces an active mute with the
@@ -60,11 +73,20 @@ const NO_MENTIONS = { parse: [] };
 const BUTTONS = {
     muted: [['ban', 'unmute', 'keep']],
     timed: [['mute1h', 'mute24h', 'mute'], ['ban', 'unmute', 'keep']],
-    warned: [['mute1h', 'mute24h', 'mute', 'ban', 'dismiss']],
-    review: [['mute1h', 'mute24h', 'mute', 'ban', 'dismiss']]
+    warned: [['warnagain', 'mute1h', 'mute24h', 'mute'], ['ban', 'dismiss']],
+    review: [['warn', 'mute1h', 'mute24h', 'mute'], ['ban', 'dismiss']]
 };
-// `minutes` makes a mute timed.
+// `minutes` makes a mute timed. `box` asks for a reason first. `counts` adds the warning to
+// the blocks the proxy counts.
 const CHOICES = {
+    warn: {
+        status: 'warned', label: 'Warn', style: ButtonStyle.Primary, command: 'warn', counts: true,
+        box: { title: 'Warn this player', hint: 'Example: insulting another player' }
+    },
+    warnagain: {
+        status: 'warned', label: 'Warn again', style: ButtonStyle.Primary, command: 'warn', counts: false,
+        box: { title: 'Warn this player again', hint: 'The filter already warned them once. This sends a second warning.' }
+    },
     ban: { status: 'banned', label: 'Ban', style: ButtonStyle.Danger, command: 'ban' },
     unmute: { status: 'unmuted', label: 'Unmute', style: ButtonStyle.Secondary, command: 'unmute' },
     keep: { status: 'kept', label: 'Keep muted', style: ButtonStyle.Primary, command: null },
@@ -74,6 +96,7 @@ const CHOICES = {
     dismiss: { status: 'dismissed', label: 'Dismiss', style: ButtonStyle.Secondary, command: null }
 };
 const DECIDED = {
+    warned: 'Warned',
     banned: 'Banned',
     unmuted: 'Unmuted',
     kept: 'Kept muted',
@@ -93,6 +116,8 @@ const OWN_LINES_MAX = 1200;
 const SAFE_NAME = /^[^\s\u0000-\u001f\u007f]+$/;
 // The characters Bifrost takes in a `--by` staff name.
 const BY_NAME = /[^A-Za-z0-9_.-]/g;
+// A first word Bifrost reads as a duration, and cuts from the reason.
+const DURATION_START = /^\d+[smhdwMy](?=\s|$)/;
 
 // One pass at a time: a slow channel must not have the next interval posting the same
 // flags again behind it.
@@ -231,6 +256,16 @@ function durationWord(minutes) {
 }
 
 /**
+ * A typed reason as the tail of a `warn` line, so that Bifrost reads all of it as the reason.
+ * @param {string} reason One line of text.
+ * @returns {string} The reason, with no duration in front and no `--by` in it.
+ */
+function reasonWords(reason) {
+    const text = oneLine(reason).replace(/(^|\s)--by(?=\s|$)/g, '$1by');
+    return DURATION_START.test(text) ? `Reason: ${text}` : text;
+}
+
+/**
  * A decision as staff read it.
  * @param {string} status The flag status.
  * @param {number} [minutes] The length a timed mute button set.
@@ -298,11 +333,12 @@ module.exports = {
         const client = await this.getClient();
 
         client.on('interactionCreate', async interaction => {
-            if (!interaction.isButton() || !String(interaction.customId).startsWith(PREFIX)) return;
+            const button = interaction.isButton();
+            if (!(button || interaction.isModalSubmit()) || !String(interaction.customId).startsWith(PREFIX)) return;
             try {
-                await this.handleButton(interaction, config);
+                await (button ? this.handleButton(interaction, config) : this.handleModal(interaction, config));
             } catch (error) {
-                sessionLogger.error(LOG, 'A chat flag button failed:', error.message);
+                sessionLogger.error(LOG, 'A chat flag button or reason box failed:', error.message);
             }
         });
 
@@ -389,7 +425,8 @@ module.exports = {
                             status: after.status,
                             byName: after.decidedName,
                             at: after.decidedAt,
-                            minutes: after.decidedMinutes
+                            minutes: after.decidedMinutes,
+                            reason: after.decidedReason
                         })],
                         components: [],
                         allowedMentions: NO_MENTIONS
@@ -444,7 +481,8 @@ module.exports = {
     },
 
     /**
-     * Decides one flag off a button click. Never throws.
+     * Answers a button click. A warning opens the reason box, and the flag is decided when
+     * the box comes back. Every other choice decides at once. Never throws.
      * @param {object} interaction The button interaction.
      * @param {object} config Scheduler config.
      * @returns {Promise<void>} Resolves once the clicker has an answer.
@@ -455,13 +493,47 @@ module.exports = {
         if (!choice) return;
 
         if (!this.isStaff(interaction, config.staffRoleIds)) {
-            await interaction.reply({
-                content: '❌ Chat flags are for staff to decide.',
-                ephemeral: true
-            });
+            await interaction.reply({ content: NOT_STAFF, ephemeral: true });
             return;
         }
 
+        // A modal must be the first answer to a click, so a warning reads nothing yet.
+        if (choice.box) {
+            await interaction.showModal(this.buildReasonModal(key, id));
+            return;
+        }
+        await this.decide(interaction, key, id, '');
+    },
+
+    /**
+     * Decides a warning off the submitted reason box. Never throws.
+     * @param {object} interaction The modal submit interaction.
+     * @param {object} config Scheduler config.
+     * @returns {Promise<void>} Resolves once the clicker has an answer.
+     */
+    handleModal: async function (interaction, config) {
+        const [, key, id] = String(interaction.customId).split(':');
+        if (!CHOICES[key] || !CHOICES[key].box) return;
+
+        if (!this.isStaff(interaction, config.staffRoleIds)) {
+            await interaction.reply({ content: NOT_STAFF, ephemeral: true });
+            return;
+        }
+
+        const reason = oneLine(interaction.fields.getTextInputValue(REASON_FIELD)).slice(0, REASON_MAX);
+        await this.decide(interaction, key, id, reason);
+    },
+
+    /**
+     * Decides one flag. Never throws.
+     * @param {object} interaction The button or modal submit interaction.
+     * @param {string} key The choice.
+     * @param {string} id The flag _id, as text.
+     * @param {string} reason The reason from the box, or '' for a choice with no box.
+     * @returns {Promise<void>} Resolves once the clicker has an answer.
+     */
+    decide: async function (interaction, key, id, reason) {
+        const choice = CHOICES[key];
         await interaction.deferReply({ ephemeral: true });
 
         const flag = await mongo.getChatFlag(id);
@@ -486,11 +558,16 @@ module.exports = {
             return;
         }
 
+        if (choice.box && !reason) {
+            await interaction.editReply('❌ A warning needs a reason. Nothing was sent, and the flag is still open.');
+            return;
+        }
+
         const byName = interaction.user.username;
         // The status first, and only while the flag is still open with the action this
         // clicker saw. The second click of a double click stops here and sends nothing.
         const claim = await mongo.claimChatFlag(flag._id, flag.action, choice.status, interaction.user.id, byName,
-            choice.minutes);
+            choice.minutes, choice.box ? { reason: reason, counts: choice.counts } : undefined);
         if (!claim || claim.matchedCount === 0) {
             const now = await mongo.getChatFlag(id);
             if (now && now.status === 'open') {
@@ -502,7 +579,7 @@ module.exports = {
             return;
         }
 
-        const command = this.buildCommand(key, flag, byName);
+        const command = this.buildCommand(key, flag, byName, reason);
         let commandError = null;
         if (command) {
             commandError = await this.sendToBifrost(command);
@@ -517,6 +594,7 @@ module.exports = {
             byName: byName,
             at: new Date(),
             minutes: choice.minutes,
+            reason: reason,
             command: command,
             commandError: commandError
         });
@@ -529,7 +607,8 @@ module.exports = {
             return;
         }
         if (command) {
-            await interaction.editReply(`✅ ${DECIDED[choice.status]} **${name}**${length}. Sent \`${oneLine(command)}\` to Bifrost.`);
+            await interaction.editReply(`✅ ${DECIDED[choice.status]} **${name}**${length}. Sent \`${oneLine(command)}\` to Bifrost.`
+                + (choice.box ? ' If they are offline, the warning is only on their record.' : ''));
             return;
         }
         await interaction.editReply(choice.status === 'kept'
@@ -542,19 +621,21 @@ module.exports = {
      * the first word against command names as it is. The line ends with `--by <name>`
      * when the clicker's name has characters Bifrost takes. Bifrost strips it and shows
      * that name as the staff member.
-     * @param {string} key The choice ('ban', 'unmute', 'keep', 'mute1h', 'mute24h', 'mute' or
-     *     'dismiss').
+     * @param {string} key The choice ('warn', 'warnagain', 'ban', 'unmute', 'keep', 'mute1h',
+     *     'mute24h', 'mute' or 'dismiss').
      * @param {object} flag The flag doc.
      * @param {string} byName Discord username of whoever clicked.
+     * @param {string} [reason] The reason from the box, which the player reads.
      * @returns {string|null} The command, or null when the choice sends none.
      */
-    buildCommand: function (key, flag, byName) {
+    buildCommand: function (key, flag, byName, reason) {
         const choice = CHOICES[key];
         if (!choice || !choice.command) return null;
         const target = String(flag.username);
         const staff = String(byName == null ? '' : byName).replace(BY_NAME, '').slice(0, 32);
         const by = staff ? ` --by ${staff}` : '';
         if (choice.command === 'unmute') return `unmute ${target}${by}`;
+        if (choice.command === 'warn') return `warn ${target} ${reasonWords(reason)}${by}`;
         // With no duration word the punishment is permanent. The reason starts with
         // "chatguard", which Bifrost can never read as a duration.
         const length = choice.minutes ? ` ${durationWord(choice.minutes)}` : '';
@@ -611,7 +692,7 @@ module.exports = {
      * The decision is already in Mongo.
      * @param {object} interaction The button interaction.
      * @param {object} flag The flag doc.
-     * @param {object} decision `{status, byName, at, minutes, command, commandError}`.
+     * @param {object} decision `{status, byName, at, minutes, reason, command, commandError}`.
      * @returns {Promise<void>} Resolves when the edit is done or has failed.
      */
     closeMessage: async function (interaction, flag, decision) {
@@ -648,9 +729,9 @@ module.exports = {
     /**
      * Builds the flag card.
      * @param {object} flag A bifrost.chat_flags doc.
-     * @param {object} [decision] `{status, byName, at, where, minutes, command, commandError}`
+     * @param {object} [decision] `{status, byName, at, where, minutes, reason, command, commandError}`
      *     once decided. `where` is 'game' when the proxy closed the flag. `minutes` is the
-     *     length a timed mute button set.
+     *     length a timed mute button set. `reason` is what a warning told the player.
      * @returns {EmbedBuilder} The embed.
      */
     buildEmbed: function (flag, decision) {
@@ -688,6 +769,7 @@ module.exports = {
                     + `${cleanText(decision.byName || 'unknown')}${decision.where === 'game' ? ' in game' : ''}`
                     + `${when ? `, ${when}` : ''}`
             });
+            if (decision.reason) embed.addFields({ name: 'Reason', value: fit(cleanText(decision.reason), 1024) });
             if (decision.commandError) {
                 embed.addFields({
                     name: 'Bifrost command failed',
@@ -738,6 +820,28 @@ module.exports = {
                 .setCustomId(`${PREFIX}${key}:${id}`)
                 .setLabel(CHOICES[key].label)
                 .setStyle(CHOICES[key].style))));
+    },
+
+    /**
+     * Builds the box a warning opens.
+     * @param {string} key The choice.
+     * @param {string} id The flag _id, as text.
+     * @returns {ModalBuilder} The modal.
+     */
+    buildReasonModal: function (key, id) {
+        const { title, hint } = CHOICES[key].box;
+        return new ModalBuilder()
+            .setCustomId(`${PREFIX}${key}:${id}`)
+            .setTitle(title)
+            .addComponents(new ActionRowBuilder().addComponents(
+                new TextInputBuilder()
+                    .setCustomId(REASON_FIELD)
+                    .setLabel('Reason (the player sees it and your name)')
+                    .setPlaceholder(hint)
+                    .setStyle(TextInputStyle.Short)
+                    .setRequired(true)
+                    .setMaxLength(REASON_MAX)
+            ));
     },
 
     /**

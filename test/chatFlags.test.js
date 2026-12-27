@@ -11,9 +11,14 @@
  *  - each button sends the exact console line Bifrost's punishments plugin reads, with no
  *    leading slash, because Bifrost's console does not strip one, and with `--by <clicker>`
  *    at the end, cut to the characters Bifrost takes,
- *  - a review or warned card offers Mute 1 h, Mute 24 h and Mute for good, a timed mute
- *    puts those three on a row above its muted buttons, a mute for good keeps Ban, Unmute
- *    and Keep muted, and no row holds more than five buttons,
+ *  - a review card offers Warn, Mute 1 h, Mute 24 h and Mute for good above Ban and
+ *    Dismiss, a warned card has Warn again in the place of Warn, a timed mute puts the
+ *    three mutes on a row above its muted buttons, a mute for good keeps Ban, Unmute and
+ *    Keep muted, and no row holds more than five buttons,
+ *  - Warn and Warn again open a reason box and decide nothing until it comes back. The
+ *    player's reason and the clicker's name go into Bifrost's `warn`. Warn counts as one
+ *    block for the proxy, Warn again counts nothing more, and a Warn box that was open
+ *    while the filter warned the player sends nothing,
  *  - Mute 1 h and Mute 24 h send the mute with a duration word, and the claim, the reply
  *    and the Decision keep the length,
  *  - a command that does not reach Bifrost is shown to the clicker and on the card, and
@@ -120,11 +125,13 @@ beforeEach(() => {
     };
     // the real one is a single updateOne filtered on status:'open' and the action - the read
     // and the flip cannot interleave, so this must not await before it mutates
-    mongo.claimChatFlag = async (id, action, status, decidedBy, decidedName, decidedMinutes) => {
+    mongo.claimChatFlag = async (id, action, status, decidedBy, decidedName, decidedMinutes, warning) => {
         const doc = flags[id];
         if (!doc || doc.status !== 'open' || doc.action !== action) return { matchedCount: 0, modifiedCount: 0 };
         Object.assign(doc, { status, decidedBy: String(decidedBy), decidedName: String(decidedName), decidedAt: new Date() },
-            typeof decidedMinutes === 'number' ? { decidedMinutes } : {});
+            typeof decidedMinutes === 'number' ? { decidedMinutes } : {},
+            warning ? { decidedReason: warning.reason } : {});
+        if (warning && warning.counts) doc.blockAt = [...(doc.blockAt || []), doc.decidedAt];
         writes.push('claim');
         return { matchedCount: 1, modifiedCount: 1 };
     };
@@ -183,8 +190,11 @@ function channel() {
 /** A button interaction with just the surface the scheduler touches. */
 function click(action, id, opts = {}) {
     const replies = [];
+    const modals = [];
     return {
         replies,
+        modals,
+        showModal: async (modal) => { modals.push(modal.toJSON()); },
         customId: `chatflag:${action}:${id}`,
         user: { id: opts.userId || 'd-mod', username: opts.username || 'mod' },
         member: { roles: { cache: new Map((opts.roles || ['role-staff']).map(r => [r, { id: r }])) } },
@@ -194,6 +204,13 @@ function click(action, id, opts = {}) {
         deferReply: async () => {},
         editReply: async (payload) => { replies.push(payload); return payload; }
     };
+}
+
+/** The reason box coming back, with `reason` typed in. */
+function submit(action, id, reason, opts = {}) {
+    return Object.assign(click(action, id, opts), {
+        fields: { getTextInputValue: (field) => { assert.strictEqual(field, 'reason'); return reason; } }
+    });
 }
 
 /** The embed fields as a name -> value map. */
@@ -234,7 +251,9 @@ test('an open flag is posted once, with the player, the scores and the context o
     assert.strictEqual(review.title, 'Chat flag: needs review');
     assert.strictEqual(fields(review).get('Scores'), 'hate 61%, harass 20%, threat 3%, selfharm 0%, sexual n/a, doxx n/a');
     assert.strictEqual(fields(review).get('Source'), 'AI filter');
-    assert.deepStrictEqual(buttonIds(sent[1]), ['chatflag:mute1h:flag-2', 'chatflag:mute24h:flag-2', 'chatflag:mute:flag-2', 'chatflag:ban:flag-2', 'chatflag:dismiss:flag-2']);
+    assert.deepStrictEqual(buttonIds(sent[1]), REVIEW_IDS);
+    assert.deepStrictEqual(buttonLabels(sent[1]), ['Warn', 'Mute 1 h', 'Mute 24 h', 'Mute for good', 'Ban', 'Dismiss']);
+    assert.deepStrictEqual(sent[1].components.map(row => row.toJSON().components.length), [4, 2]);
 
     for (const payload of sent) {
         assert.deepStrictEqual(payload.allowedMentions, { parse: [] }, 'no post may ping anybody');
@@ -495,6 +514,8 @@ function buttonLabels(payload) {
     return payload.components.flatMap(row => row.toJSON().components.map(b => b.label));
 }
 
+const REVIEW_IDS = ['chatflag:warn:flag-2', 'chatflag:mute1h:flag-2', 'chatflag:mute24h:flag-2', 'chatflag:mute:flag-2',
+    'chatflag:ban:flag-2', 'chatflag:dismiss:flag-2'];
 const TIMED_IDS = ['chatflag:mute1h:flag-2', 'chatflag:mute24h:flag-2', 'chatflag:mute:flag-2',
     'chatflag:ban:flag-2', 'chatflag:unmute:flag-2', 'chatflag:keep:flag-2'];
 
@@ -519,8 +540,8 @@ test('a warned card: the warned title, a warning with no mute, and the review bu
     assert.strictEqual(embed.color, 0xf1c40f);
     assert.strictEqual(fields(embed).get('Action'), 'Warning only, no mute');
     assert.strictEqual(fields(embed).get('Source'), 'AI filter (clef-flash)');
-    assert.deepStrictEqual(buttonIds(sent[0]), ['chatflag:mute1h:flag-2', 'chatflag:mute24h:flag-2', 'chatflag:mute:flag-2', 'chatflag:ban:flag-2', 'chatflag:dismiss:flag-2']);
-    assert.deepStrictEqual(buttonLabels(sent[0]), ['Mute 1 h', 'Mute 24 h', 'Mute for good', 'Ban', 'Dismiss']);
+    assert.deepStrictEqual(buttonIds(sent[0]), ['chatflag:warnagain:flag-2', ...REVIEW_IDS.slice(1)]);
+    assert.deepStrictEqual(buttonLabels(sent[0]), ['Warn again', 'Mute 1 h', 'Mute 24 h', 'Mute for good', 'Ban', 'Dismiss']);
 });
 
 test('a timed mute: the muted title, the length on Action, and Mute for good before the muted buttons', async () => {
@@ -608,7 +629,7 @@ test('the card follows the proxy from review to warned to a timed mute to a mute
         return [embed.title, fields(embed).get('Action'), buttonIds(edit).map(id => id.split(':')[1]).join(',')];
     });
     assert.deepStrictEqual(drawn, [
-        ['Chat flag: warned automatically', 'Warning only, no mute', 'mute1h,mute24h,mute,ban,dismiss'],
+        ['Chat flag: warned automatically', 'Warning only, no mute', 'warnagain,mute1h,mute24h,mute,ban,dismiss'],
         ['Chat flag: muted automatically', 'Muted 30 min', 'mute1h,mute24h,mute,ban,unmute,keep'],
         ['Chat flag: muted automatically', 'Muted 4 h', 'mute1h,mute24h,mute,ban,unmute,keep'],
         ['Chat flag: muted automatically', 'Muted for good', 'ban,unmute,keep']
@@ -775,6 +796,86 @@ test('a name that could break the console line is refused before the claim', asy
     assert.deepStrictEqual(writes, []);
     assert.strictEqual(flags['flag-1'].status, 'open');
     assert.match(it.replies[0], /in game/);
+});
+
+for (const { kind, action, button, title, blocks } of [
+    { kind: 'review', action: 'review', button: 'warn', title: 'Warn this player', blocks: 1 },
+    { kind: 'warned', action: 'warned', button: 'warnagain', title: 'Warn this player again', blocks: 0 }
+]) {
+    test(`${button} on a ${kind} card: the reason box, then one warning with the reason and the staff name`, async () => {
+        flags['flag-2'].action = action;
+        const it = click(button, 'flag-2');
+        await chatFlags.handleButton(it, CONFIG);
+
+        assert.strictEqual(it.modals.length, 1);
+        assert.strictEqual(it.modals[0].custom_id, `chatflag:${button}:flag-2`);
+        assert.strictEqual(it.modals[0].title, title);
+        assert.strictEqual(it.modals[0].components[0].components[0].required, true);
+        assert.deepStrictEqual([writes, it.replies], [[], []], 'the click alone decides nothing');
+
+        const command = 'warn Reviewed please keep it friendly --by mod';
+        const box = submit(button, 'flag-2', '  please keep\nit friendly ');
+        await chatFlags.handleModal(box, CONFIG);
+
+        const doc = flags['flag-2'];
+        assert.strictEqual(doc.status, 'warned');
+        assert.strictEqual(doc.action, action, 'the action stays what the filter did');
+        assert.strictEqual(doc.decidedName, 'mod');
+        assert.strictEqual(doc.decidedReason, 'please keep it friendly');
+        assert.strictEqual((doc.blockAt || []).length, blocks);
+        assert.deepStrictEqual(commands, [{ serverId: 'bifrost-ptero', command }]);
+        assert.deepStrictEqual(writes, ['claim', 'command']);
+        assert.ok(box.replies[0].startsWith(`✅ Warned **Reviewed**. Sent \`${command}\` to Bifrost.`), box.replies[0]);
+
+        const edit = box.message.edits[0];
+        assert.deepStrictEqual(edit.components, []);
+        assert.match(fields(edit.embeds[0].toJSON()).get('Decision'), /^Warned by mod, <t:\d+:f>$/);
+        assert.strictEqual(fields(edit.embeds[0].toJSON()).get('Reason'), 'please keep it friendly');
+
+        const late = submit(button, 'flag-2', 'another one', { userId: 'd-b', username: 'modb' });
+        await chatFlags.handleModal(late, CONFIG);
+        assert.strictEqual(late.replies[0], 'Already handled by **mod** (warned).');
+        assert.strictEqual(commands.length, 1);
+    });
+}
+
+test('a Warn box that comes back after the filter warned the player sends nothing and redraws the card', async () => {
+    flags['flag-2'].action = 'warned';
+    const box = submit('warn', 'flag-2', 'please stop');
+    await chatFlags.handleModal(box, CONFIG);
+
+    assert.strictEqual(flags['flag-2'].status, 'open');
+    assert.deepStrictEqual(writes, []);
+    assert.match(box.replies[0], /changed/);
+    assert.strictEqual(buttonIds(box.message.edits[0])[0], 'chatflag:warnagain:flag-2');
+});
+
+test('a warning without a reason, without the staff role, or for a Discord author sends nothing', async () => {
+    const empty = submit('warn', 'flag-2', ' \n ');
+    await chatFlags.handleModal(empty, CONFIG);
+    assert.match(empty.replies[0], /needs a reason/);
+
+    const outsider = click('warn', 'flag-2', { roles: ['role-player'] });
+    await chatFlags.handleButton(outsider, CONFIG);
+    assert.strictEqual(outsider.modals.length, 0);
+    const forged = submit('warn', 'flag-2', 'text', { roles: ['role-player'] });
+    await chatFlags.handleModal(forged, CONFIG);
+    for (const it of [outsider, forged]) assert.match(it.replies[0].content, /for staff/);
+
+    flags['flag-2'].username = '[D] Reviewed';
+    const discord = submit('warn', 'flag-2', 'text');
+    await chatFlags.handleModal(discord, CONFIG);
+    assert.match(discord.replies[0], /in game/);
+
+    assert.strictEqual(flags['flag-2'].status, 'open');
+    assert.deepStrictEqual(writes, []);
+});
+
+test('Bifrost reads the whole typed reason as the reason', () => {
+    const warn = (reason, by = 'mod') => chatFlags.buildCommand('warn', flags['flag-2'], by, reason);
+    assert.strictEqual(warn('5m of spam'), 'warn Reviewed Reason: 5m of spam --by mod', 'a leading 5m is a duration there');
+    assert.strictEqual(warn('5 slurs in a row'), 'warn Reviewed 5 slurs in a row --by mod');
+    assert.strictEqual(warn('text --by Alp', 'ユーザー'), 'warn Reviewed text by Alp', 'a typed --by names nobody');
 });
 
 test('no channelId: one warning, and no Discord or Mongo at all', async () => {

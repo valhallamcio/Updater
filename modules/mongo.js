@@ -1663,8 +1663,9 @@ module.exports = {
     // Chat guard flags (bifrost.chat_flags). The proxy writes one open doc per player when
     // a message trips the guard, and may add context lines or raise `action` while it stays
     // open. schedulers/chatFlags.js posts the card and owns every field the proxy does not
-    // write. None of these helpers touch the proxy's fields. A staff /unmute in game or on
-    // the Bifrost console has the proxy close the open muted flag, with `decidedIn: 'game'`.
+    // write. Only claimChatFlag touches a proxy field: a staff warning goes into `blockAt`.
+    // A staff /unmute in game or on the Bifrost console has the proxy close the open muted
+    // flag, with `decidedIn: 'game'`.
     /**
      * The open flags that have no card yet, oldest first.
      * @param {number} limit Max flags per pass.
@@ -1775,19 +1776,22 @@ module.exports = {
      * raised from review to warned or muted after it was drawn.
      * @param {*} id The flag _id.
      * @param {string} action The `action` the card showed ('muted', 'warned' or 'review').
-     * @param {string} status 'banned', 'unmuted', 'kept', 'muted' or 'dismissed'.
+     * @param {string} status 'warned', 'banned', 'unmuted', 'kept', 'muted' or 'dismissed'.
      * @param {string} decidedBy Discord id of whoever clicked.
      * @param {string} decidedName Their username.
      * @param {number} [decidedMinutes] The length a timed mute button set.
+     * @param {object} [warning] `{reason, counts}` for a staff warning. `counts` adds it to
+     *     `blockAt`, where the proxy counts a player's blocks.
      * @returns {Promise<object>} The updateOne result. `matchedCount` 0 means the caller
      *     must stop there.
      */
-    claimChatFlag: async function (id, action, status, decidedBy, decidedName, decidedMinutes) {
+    claimChatFlag: async function (id, action, status, decidedBy, decidedName, decidedMinutes, warning) {
         if (!mainClientConnected) {
             await mongoClient.connect();
             mainClientConnected = true;
         }
 
+        const now = new Date();
         return mongoClient
             .db('bifrost')
             .collection('chat_flags')
@@ -1796,9 +1800,11 @@ module.exports = {
                     status: String(status),
                     decidedBy: String(decidedBy),
                     decidedName: String(decidedName),
-                    decidedAt: new Date(),
-                    ...(typeof decidedMinutes === 'number' ? { decidedMinutes } : {})
-                }
+                    decidedAt: now,
+                    ...(typeof decidedMinutes === 'number' ? { decidedMinutes } : {}),
+                    ...(warning ? { decidedReason: String(warning.reason) } : {})
+                },
+                ...(warning && warning.counts ? { $push: { blockAt: now } } : {})
             });
     },
 
