@@ -19,6 +19,7 @@
  * reads the message cache first, and fetches one page of recent messages only where the cache
  * does not reach back far enough. The card counts every deleted message and channel.
  *
+ * GIFs from Discord's GIF picker (Klipy, Tenor, Giphy) skip the scam check, like staff images.
  * Bots, webhooks, staff (Manage Messages or a staff role) and the ignored channels (or their
  * category or parent) are skipped. With gerald on, staff images are still scored, and only a
  * Gerald hit acts on them. A message is scored once per image and acted on once.
@@ -63,6 +64,8 @@ const SWEEP_FETCH_LIMIT = 100;
 const SWEEP_BUDGET_MS = 60000;
 const SEEN_MAX = 5000;
 const DISCORD_HOST = /^https:\/\/([a-z0-9-]+\.)*(discordapp\.(com|net)|discord\.com)\//i;
+// GIFs from Discord's GIF picker. A hacked account posts files or links, never these.
+const GIF_PICKER = /^https:\/\/([a-z0-9-]+\.)*(klipy|tenor|giphy)\.com\//i;
 const IMAGE_NAME = /\.(png|jpe?g|webp|gif|avif|bmp|tiff?)$/i;
 const LINK = /https?:\/\/|discord(app)?\.(gg|com\/invite)\/|\bwww\.[a-z0-9-]+\./i;
 const UNKNOWN_MESSAGE = 10008;
@@ -121,7 +124,7 @@ function collectImages(message) {
         const picture = type === 'rich' ? embed.image : (type === 'image' || type === 'gifv') ? (embed.image || embed.thumbnail) : null;
         const url = picture && picture.proxyURL;
         if (!url || !DISCORD_HOST.test(url)) continue;
-        images.push({ key: 'e:' + url, name: (embed.url || url).split('?')[0].split('/').pop() || 'embed', url, size: null });
+        images.push({ key: 'e:' + url, name: (embed.url || url).split('?')[0].split('/').pop() || 'embed', url, size: null, picker: GIF_PICKER.test(embed.url || '') });
     }
     return images;
 }
@@ -270,6 +273,8 @@ module.exports = {
             .slice(0, Math.max(0, MAX_IMAGES - state.keys.size));
         if (!found.length) return { skipped: 'no-new-images' };
         for (const image of found) state.keys.add(image.key);
+        const noScamCheck = staff || found.every(image => image.picker);
+        if (noScamCheck && !config.gerald.enabled) return { skipped: 'gif-picker' };
 
         const client = deps.subq || this.subq;
         if (!client) return { skipped: 'no-client' };
@@ -285,7 +290,7 @@ module.exports = {
                 const answer = scamImages.readAnswer(await limit(() => client.decide(body)));
                 if (!result || answer.score > result.score) result = answer;
                 if (answer.gerald !== null && (gerald === null || answer.gerald > gerald)) gerald = answer.gerald;
-                if (!staff && answer.score >= config.threshold) break;
+                if (!noScamCheck && answer.score >= config.threshold) break;
             }
         } catch (error) {
             await this.noteFailure(error, config, deps);
@@ -296,7 +301,7 @@ module.exports = {
         sessionLogger.debug(LOG, 'Message ' + message.id + ' from ' + message.author.id + ': ' + plural(loaded.length, 'image') + ', score ' + result.score.toFixed(3) +
             (gerald === null ? '' : ', gerald ' + gerald.toFixed(3)));
         const geraldHit = config.gerald.enabled && gerald !== null && gerald >= config.gerald.threshold;
-        if (staff || result.score < config.threshold) {
+        if (noScamCheck || result.score < config.threshold) {
             if (!geraldHit) return { score: result.score, kind: result.kind, gerald };
             if (state.acted) return { skipped: 'acted' };
             state.acted = true;

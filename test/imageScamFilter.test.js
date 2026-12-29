@@ -370,6 +370,25 @@ test('an embed image that arrives in an update is scored, the attachment is not 
     assert.strictEqual(calls[1].images.length, 1);
 });
 
+test('a GIF picker GIF never gets the scam action, but still the Gerald check', async () => {
+    const channel = makeChannel('chan-1');
+    const embeds = [{ data: { type: 'gifv' }, url: 'https://klipy.com/gifs/rubix-cube-gie', thumbnail: { proxyURL: 'https://images-ext-1.discordapp.net/external/x/cube.png' } }];
+    const member = makeMember();
+    const off = makeMessage(channel, { member, attachments: [], embeds });
+    assert.strictEqual((await filter.onMessage(off, CONFIG, deps())).skipped, 'gif-picker');
+    assert.strictEqual(calls.length, 0);
+
+    scores = [{ scam: 0.9, gerald: 0.01 }, { scam: 0.01, gerald: 0.9 }];
+    const outcome = await filter.onMessage(makeMessage(channel, { member, attachments: [], embeds }), GERALD_CONFIG, deps());
+    assert.strictEqual(outcome.score, 0.9);
+    assert.strictEqual(alert.sent.length, 0);
+    assert.strictEqual((await filter.onMessage(makeMessage(channel, { member, attachments: [], embeds }), GERALD_CONFIG, deps())).deleted, true);
+
+    // next to an attached picture the scam check stays
+    scores = [0.9];
+    assert.ok((await filter.onMessage(makeMessage(channel, { member, embeds }), CONFIG, deps())).acted);
+});
+
 test('the request has the images in the images field as plain base64, four per request', async () => {
     const channel = makeChannel('chan-1');
     const message = makeMessage(channel, { attachments: [1, 2, 3, 4, 5, 6].map(n => attachment('shot' + n + '.png')) });
