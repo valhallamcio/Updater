@@ -16,6 +16,7 @@ const MODERATE_MEMBERS = '1099511627776';
 // Discord user id -> why (the reason goes to the log line, not to the user).
 const DENIED_USERS = new Map([
     ['232516503348445184', 'fehlerhaftereintrag (MC Bizepsbaerbl): Helper role without console access, Alp 2026-12-19 21:03Z'],
+    ['1500362600137887754', 'Kota (MC NotKotaYT): Helper role without console access, cirsistive (HR) 2026-12-30 18:03Z'],
 ]);
 
 /**
