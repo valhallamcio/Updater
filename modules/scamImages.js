@@ -80,15 +80,20 @@ const KINDS = {
 
 /**
  * Makes an image ready for SubQ. A PNG, JPEG or WebP that is small enough goes as it is.
- * Anything else (a GIF or animated WebP takes its first frame, a large photo, AVIF, TIFF)
- * is scaled to 1.6 megapixels at most and sent as a JPEG.
+ * Anything else (a GIF or animated WebP, a large photo, AVIF, TIFF) is scaled to 1.6
+ * megapixels at most and sent as a JPEG. An animation goes as the frame people look at the
+ * longest, the first one on a tie: on 2027-01-02 scam WebPs hid behind a nearly black first frame of
+ * 20 ms, the picture itself stayed up for a minute.
  * @param {Buffer} input The file bytes.
  * @returns {Promise<{mediaType: string, buffer: Buffer, width: number, height: number}>}
  * @throws When sharp cannot read the file.
  */
 async function prepareImage(input) {
-    const image = sharp(input, { pages: 1, limitInputPixels: 100000000 });
+    let image = sharp(input, { pages: 1, limitInputPixels: 100000000 });
     const meta = await image.metadata();
+    const delays = (meta.pages || 1) > 1 && Array.isArray(meta.delay) ? meta.delay.slice(0, meta.pages) : [];
+    const frame = delays.length ? delays.indexOf(Math.max(...delays)) : 0;
+    if (frame > 0) image = sharp(input, { page: frame, pages: 1, limitInputPixels: 100000000 });
     const width = meta.width;
     const height = meta.pageHeight || meta.height;
     if (!width || !height) throw new Error('image has no size');

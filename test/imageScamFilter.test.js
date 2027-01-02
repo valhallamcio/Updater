@@ -25,6 +25,7 @@
 const { test, before, beforeEach } = require('node:test');
 const assert = require('node:assert');
 const sharp = require('sharp');
+const scamImages = require('../modules/scamImages');
 const { PermissionFlagsBits, SnowflakeUtil } = require('discord.js');
 const filter = require('../schedulers/imageScamFilter');
 const subq = require('../modules/subq');
@@ -423,6 +424,24 @@ test('a GIF goes as a JPEG of its first frame', async () => {
     assert.strictEqual(calls[0].images[0].mediaType, 'image/jpeg');
     const meta = await sharp(Buffer.from(calls[0].images[0].base64, 'base64')).metadata();
     assert.deepStrictEqual([meta.format, meta.width, meta.height], ['jpeg', 40, 30]);
+});
+
+test('an animation goes as the frame that stays up longest, not as a black first frame', async () => {
+    const solid = background => sharp({ create: { width: 40, height: 30, channels: 3, background } }).png().toBuffer();
+    const frames = [await solid('#000000'), await solid('#00cc00')];
+    const colour = async input => {
+        const { buffer, mediaType, width, height } = await scamImages.prepareImage(input);
+        assert.deepStrictEqual([mediaType, width, height], ['image/jpeg', 40, 30]);
+        return (await sharp(buffer).stats()).channels.map(c => Math.round(c.mean));
+    };
+    const animate = (delay, format) => sharp(frames, { join: { animated: true } })[format]({ delay, loop: 0 }).toBuffer();
+
+    for (const format of ['webp', 'gif']) {
+        const shown = await colour(await animate([20, 60000], format));
+        assert.ok(shown[1] > 150, format + ': ' + shown);
+        const tie = await colour(await animate([100, 100], format));
+        assert.ok(tie[1] < 40, format + ' tie: ' + tie);
+    }
 });
 
 test('log mode posts the card and leaves the message and the member alone', async () => {
